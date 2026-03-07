@@ -50,8 +50,16 @@ def bar():
 
         assert chunks == []
 
-    @pytest.mark.skip(reason="Test logic needs review")
     def test_split_large_chunk(self, generator):
+        """Test splitting a large chunk."""
+        # Create simple multi-line code
+        lines = ["line " + str(i) + "\n" for i in range(30)]
+        large_code = "".join(lines)
+
+        chunks = generator._split_large_chunk(large_code, 1, 30, "big_func", "function")
+
+        # Should create multiple chunks with overlap
+        assert len(chunks) >= 2
         """Test splitting a large chunk."""
         # Create code with multiple lines to trigger splitting
         lines = ["line " + "x" * 50 + "\n" for _ in range(20)]
