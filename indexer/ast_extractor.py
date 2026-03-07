@@ -48,6 +48,110 @@ _TYPESCRIPT_NODE_TYPES = {
 }
 
 
+def _extract_js_symbols(
+    node,
+    content: str,
+    definitions: list,
+    refs: list,
+    parent_type: str = "",
+    depth: int = 0,
+) -> None:
+    """Recursively extract JavaScript symbols using direct node traversal."""
+    if depth > 50:
+        return
+
+    node_type = node.type
+
+    if node_type == "function_declaration":
+        name_node = node.child_by_field_name("name")
+        if name_node:
+            name = name_node.text.decode("utf-8")
+            definitions.append(
+                (
+                    name,
+                    "function",
+                    node.start_point.row + 1,
+                    node.end_point.row + 1,
+                    node.start_point.column,
+                    node.end_point.column,
+                    node.text.decode("utf-8"),
+                )
+            )
+
+    elif node_type == "class_declaration":
+        name_node = node.child_by_field_name("name")
+        if name_node:
+            name = name_node.text.decode("utf-8")
+            definitions.append(
+                (
+                    name,
+                    "class",
+                    node.start_point.row + 1,
+                    node.end_point.row + 1,
+                    node.start_point.column,
+                    node.end_point.column,
+                    node.text.decode("utf-8"),
+                )
+            )
+
+    elif node_type == "method_definition":
+        name_node = node.child_by_field_name("name")
+        if name_node:
+            name = name_node.text.decode("utf-8")
+            definitions.append(
+                (
+                    name,
+                    "method",
+                    node.start_point.row + 1,
+                    node.end_point.row + 1,
+                    node.start_point.column,
+                    node.end_point.column,
+                    node.text.decode("utf-8"),
+                )
+            )
+
+    elif node_type == "lexical_declaration":
+        for child in node.children:
+            if child.type == "variable_declarator":
+                name_node = child.child_by_field_name("name")
+                value_node = child.child_by_field_name("value")
+                if name_node and name_node.type == "identifier":
+                    name = name_node.text.decode("utf-8")
+                    if value_node:
+                        value_type = value_node.type
+                        symbol_type = (
+                            "function"
+                            if value_type in ("arrow_function", "function_expression")
+                            else "variable"
+                        )
+                        definitions.append(
+                            (
+                                name,
+                                symbol_type,
+                                node.start_point.row + 1,
+                                node.end_point.row + 1,
+                                node.start_point.column,
+                                node.end_point.column,
+                                node.text.decode("utf-8"),
+                            )
+                        )
+
+    elif node_type == "call_expression":
+        func_node = node.child_by_field_name("function")
+        if func_node:
+            if func_node.type == "identifier":
+                called = func_node.text.decode("utf-8")
+                refs.append(("?", called, "call"))
+            elif func_node.type == "member_expression":
+                prop_node = func_node.child_by_field_name("property")
+                if prop_node:
+                    called = prop_node.text.decode("utf-8")
+                    refs.append(("?", called, "call"))
+
+    for child in node.children:
+        _extract_js_symbols(child, content, definitions, refs, node_type, depth + 1)
+
+
 def _extract_ts_symbols(
     node,
     content: str,
@@ -199,6 +303,9 @@ class ASTExtractor:
 
         if ext == ".ts" or ext == ".tsx":
             return self._extract_typescript(file_path, content)
+
+        if ext in (".js", ".jsx", ".mjs", ".cjs"):
+            return self._extract_javascript(file_path, content)
 
         spec = self._get_spec(ext)
         parser = self._get_parser(ext)
@@ -361,6 +468,67 @@ class ASTExtractor:
 
         return symbols, symbol_refs
 
+    def _extract_javascript(
+        self, file_path: Path, content: str
+    ) -> tuple[list[ExtractedSymbol], list[SymbolReference]]:
+        """Extract symbols from JavaScript files using direct node traversal."""
+        ext = file_path.suffix.lower()
+        spec = self._get_spec(ext)
+        if spec is None:
+            return [], []
+
+        parser = self._get_parser(ext)
+        if parser is None:
+            return [], []
+
+        tree = parser.parse(content.encode("utf-8"))
+
+        definitions: list = []
+        refs: list = []
+
+        _extract_js_symbols(tree.root_node, content, definitions, refs)
+
+        symbols = []
+        seen = set()
+        for (
+            name,
+            sym_type,
+            start_line,
+            end_line,
+            start_col,
+            end_col,
+            full_content,
+        ) in definitions:
+            key = (name, sym_type, start_line, end_line)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            lines = full_content.split("\n")
+            signature = lines[0][:200] if lines else ""
+
+            symbols.append(
+                ExtractedSymbol(
+                    name=name,
+                    symbol_type=sym_type,
+                    start_line=start_line,
+                    end_line=end_line,
+                    signature=signature,
+                    full_content=full_content,
+                    children=[],
+                )
+            )
+
+        symbol_refs = []
+        for from_name, to_name, ref_type in refs:
+            symbol_refs.append(
+                SymbolReference(
+                    from_name=from_name, to_name=to_name, reference_type=ref_type
+                )
+            )
+
+        return symbols, symbol_refs
+
     @staticmethod
     def _find_enclosing_symbol_name(
         ref_node, definition_ranges: list[tuple[str, int, int, int, int]]
@@ -414,8 +582,12 @@ class ASTExtractor:
 
     @staticmethod
     def _node_text(node, content: str) -> str:
-        """Extract node text from the original content."""
-        return content[node.start_byte : node.end_byte]
+        """Extract node text from the original content.
+
+        Uses node.text.decode() to handle files with multi-byte characters
+        (emojis, etc.) correctly, as tree-sitter uses byte offsets.
+        """
+        return node.text.decode("utf-8")
 
 
 def detect_language(file_path: Path) -> Optional[str]:
