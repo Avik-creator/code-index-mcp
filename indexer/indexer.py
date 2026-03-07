@@ -9,6 +9,7 @@ from typing import Optional
 from config import Config
 from indexer.ast_extractor import ASTExtractor, detect_language
 from indexer.chunking import ChunkGenerator
+from indexer.embedding_processor import EmbeddingProcessor, VectorWriteTask
 from indexer.fallback_analysis import (
     infer_call_graph,
     infer_dependencies,
@@ -17,11 +18,9 @@ from indexer.fallback_analysis import (
 from indexer.file_processor import FileProcessor
 from indexer.hashing import chunk_hash, generate_repo_id, hash_file
 from indexer.reference_linker import rebuild_repo_references
+from indexer.search_engine import SearchEngine
 from indexer.watcher import FileWatcher
 from storage.database import MetadataStore
-from storage.embedding_processor import EmbeddingProcessor
-from storage.embedding_processor import VectorWriteTask
-from storage.search import SearchEngine
 from storage.vectorstore import EmbeddingGenerator, VectorStore
 
 
