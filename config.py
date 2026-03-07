@@ -1,7 +1,6 @@
 """Configuration for the code indexer."""
 
 import os
-import platform
 from pathlib import Path
 from dataclasses import dataclass
 
@@ -53,22 +52,7 @@ class Config:
         explicit = os.getenv("CODE_INDEXER_DATA_DIR")
         if explicit:
             return Path(explicit).expanduser()
-
-        system = platform.system()
-        if system == "Windows":
-            local_app_data = os.getenv("LOCALAPPDATA") or os.getenv("APPDATA")
-            if local_app_data:
-                return Path(local_app_data).expanduser() / "code-indexer"
-            return Path.home() / "AppData" / "Local" / "code-indexer"
-
-        if system == "Darwin":
-            return Path.home() / "Library" / "Application Support" / "code-indexer"
-
-        xdg_data_home = os.getenv("XDG_DATA_HOME")
-        if xdg_data_home:
-            return Path(xdg_data_home).expanduser() / "code-indexer"
-
-        return Path.home() / ".local" / "share" / "code-indexer"
+        return Path.home() / ".code-indexer-mcp"
 
     def __post_init__(self):
         default_data_dir = self.data_dir is None

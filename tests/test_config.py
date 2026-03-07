@@ -2,7 +2,6 @@
 
 import pytest
 from pathlib import Path
-import config as config_module
 from config import Config, get_config
 
 
@@ -14,7 +13,10 @@ class TestConfig:
         config = Config()
 
         assert config.project_root == Path(__file__).parent.parent
-        assert config.data_dir.name == "code-indexer"
+        assert config.data_dir in {
+            Path.home() / ".code-indexer-mcp",
+            Path("/tmp") / "code-indexer",
+        }
         assert config.db_path == config.data_dir / "metadata.db"
         assert config.vector_store_path == config.data_dir / "vectors"
         assert config.embedding_model == "sentence-transformers/all-MiniLM-L6-v2"
@@ -77,28 +79,11 @@ class TestConfig:
         assert config.db_path == Path(override) / "metadata.db"
         assert config.vector_store_path == Path(override) / "vectors"
 
-    def test_default_data_dir_linux(self, monkeypatch):
-        """Linux default should use XDG data home or ~/.local/share."""
+    def test_default_data_dir_home_dotdir(self, monkeypatch):
+        """Default global data dir should be home dotdir."""
         monkeypatch.delenv("CODE_INDEXER_DATA_DIR", raising=False)
-        monkeypatch.setattr(config_module.platform, "system", lambda: "Linux")
-        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
 
-        assert Config._default_data_dir() == Path.home() / ".local" / "share" / "code-indexer"
-
-    def test_default_data_dir_macos(self, monkeypatch):
-        """macOS default should use ~/Library/Application Support."""
-        monkeypatch.delenv("CODE_INDEXER_DATA_DIR", raising=False)
-        monkeypatch.setattr(config_module.platform, "system", lambda: "Darwin")
-
-        assert Config._default_data_dir() == Path.home() / "Library" / "Application Support" / "code-indexer"
-
-    def test_default_data_dir_windows(self, monkeypatch):
-        """Windows default should use LOCALAPPDATA or APPDATA."""
-        monkeypatch.delenv("CODE_INDEXER_DATA_DIR", raising=False)
-        monkeypatch.setattr(config_module.platform, "system", lambda: "Windows")
-        monkeypatch.setenv("LOCALAPPDATA", r"C:\\Users\\avik\\AppData\\Local")
-
-        assert Config._default_data_dir() == Path(r"C:\\Users\\avik\\AppData\\Local") / "code-indexer"
+        assert Config._default_data_dir() == Path.home() / ".code-indexer-mcp"
 
     def test_get_config_singleton(self):
         """Test get_config returns singleton."""
