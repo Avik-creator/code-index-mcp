@@ -139,7 +139,7 @@ class TestCodeIndexer:
         """CLI text fallback should be used before DB keyword fallback."""
         indexer.index_repo(sample_repo)
         indexer.vector_store.search = lambda *_args, **_kwargs: []
-        indexer._search_text_fallback = lambda *_args, **_kwargs: [
+        indexer.search_engine._search_text_fallback = lambda *_args, **_kwargs: [
             {
                 "id": "text:/tmp/sample.py:1",
                 "chunk_text": "hello world",
@@ -158,6 +158,18 @@ class TestCodeIndexer:
         assert isinstance(results, list)
         assert len(results) == 1
         assert results[0]["match_type"] == "grep"
+
+    def test_index_file_respects_skip_rules(self, indexer, sample_repo):
+        """Single-file indexing should honor skip filters used by repo indexing."""
+        generated_file = sample_repo / "bundle.min.js"
+        generated_file.write_text("console.log('generated')")
+
+        stats = indexer.index_file(sample_repo, generated_file)
+        repo_id = indexer._generate_repo_id(sample_repo)
+        file_info = indexer.db.get_file(repo_id, str(generated_file))
+
+        assert stats == {"symbols": 0, "chunks": 0}
+        assert file_info is None
 
     def test_search_semantic_accepts_repo_name(self, indexer, sample_repo):
         """Test semantic search when repo name is provided."""
