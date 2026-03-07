@@ -261,6 +261,10 @@ class MetadataStore:
         """Update the embedding id for a chunk."""
         self._symbol_ops.update_chunk_embedding_id(chunk_id, embedding_id)
 
+    def search_chunks(self, query: str, repo_id: str | None = None, limit: int = 10) -> list[dict]:
+        """Keyword-search indexed chunks."""
+        return self._symbol_ops.search_chunks(query, repo_id, limit)
+
     def create_index_job(self, repo_id: str, status: str = "queued") -> int:
         """Create an indexing job."""
         with self.get_connection() as conn:

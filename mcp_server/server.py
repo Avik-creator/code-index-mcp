@@ -29,7 +29,7 @@ def search_code(query: str, repo_id: str = None, top_k: int = 10):
     resolved_repo_id = indexer.resolve_repo_id(repo_id) if repo_id else None
     if repo_id and resolved_repo_id is None:
         return {"error": f"Repository not found: {repo_id}"}
-    results = indexer.search_semantic(query, resolved_repo_id, top_k)
+    results = indexer.search_code(query, resolved_repo_id, top_k)
     return {"query": query, "repo_id": resolved_repo_id, "results": results}
 
 

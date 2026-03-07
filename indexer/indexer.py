@@ -1,6 +1,7 @@
 """Main indexer orchestrating AST and semantic pipelines."""
 
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -497,6 +498,47 @@ class CodeIndexer:
             return []
         query_vector = self.embedding_generator.embed_single(query)
         return self.vector_store.search(query_vector, resolved_repo_id, top_k)
+
+    def search_code(self, query: str, repo_id: str = None, top_k: int = 10) -> list[dict]:
+        """Search code with semantic-first retrieval and keyword fallback."""
+        semantic_results = self.search_semantic(query, repo_id, top_k)
+        if semantic_results:
+            return semantic_results
+
+        resolved_repo_id = self.resolve_repo_id(repo_id)
+        if repo_id and resolved_repo_id is None:
+            return []
+
+        tokenized_terms = [t for t in re.split(r"\s+", query.strip()) if len(t) >= 2]
+        search_terms = [query] + [t for t in tokenized_terms if t.lower() != query.lower()]
+        seen_chunk_ids: set[int] = set()
+        keyword_results: list[dict] = []
+        for term in search_terms:
+            for row in self.db.search_chunks(term, resolved_repo_id, top_k * 2):
+                chunk_id = int(row["id"])
+                if chunk_id in seen_chunk_ids:
+                    continue
+                seen_chunk_ids.add(chunk_id)
+                keyword_results.append(row)
+                if len(keyword_results) >= top_k:
+                    break
+            if len(keyword_results) >= top_k:
+                break
+
+        return [
+            {
+                "id": str(row["id"]),
+                "chunk_text": row["chunk_text"],
+                "file_path": row["file_path"],
+                "repo_id": row["repo_id"],
+                "symbol_name": "",
+                "start_line": row["start_line"],
+                "end_line": row["end_line"],
+                "distance": None,
+                "match_type": "keyword",
+            }
+            for row in keyword_results
+        ]
 
     def find_symbol(self, name: str, repo_id: str = None) -> list[dict]:
         """Find symbols by name."""

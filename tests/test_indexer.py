@@ -122,6 +122,19 @@ class TestCodeIndexer:
         results = indexer.search_semantic("greeting", top_k=5)
         # May be empty if embeddings not available, but shouldn't error
 
+    def test_search_code_falls_back_to_keyword_when_semantic_empty(
+        self, indexer, sample_repo
+    ):
+        """Hybrid search should use keyword matching when semantic search has no hits."""
+        indexer.index_repo(sample_repo)
+        indexer.vector_store.search = lambda *_args, **_kwargs: []
+
+        results = indexer.search_code("hello", top_k=5)
+
+        assert isinstance(results, list)
+        assert len(results) >= 1
+        assert results[0].get("match_type") == "keyword"
+
     def test_search_semantic_accepts_repo_name(self, indexer, sample_repo):
         """Test semantic search when repo name is provided."""
         repo_name = "sample_repo_named"

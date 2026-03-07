@@ -204,6 +204,37 @@ class SymbolOperations:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def search_chunks(self, query: str, repo_id: str | None = None, limit: int = 10) -> list[dict]:
+        """Keyword-search chunk text."""
+        with self._get_connection() as conn:
+            conn.row_factory = sqlite3.Row
+            like_term = f"%{query}%"
+            if repo_id:
+                rows = conn.execute(
+                    """
+                    SELECT c.id, c.chunk_text, c.start_line, c.end_line, f.file_path, f.repo_id
+                    FROM chunks c
+                    JOIN files f ON c.file_id = f.id
+                    WHERE f.repo_id = ? AND c.chunk_text LIKE ?
+                    ORDER BY LENGTH(c.chunk_text) ASC
+                    LIMIT ?
+                    """,
+                    (repo_id, like_term, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT c.id, c.chunk_text, c.start_line, c.end_line, f.file_path, f.repo_id
+                    FROM chunks c
+                    JOIN files f ON c.file_id = f.id
+                    WHERE c.chunk_text LIKE ?
+                    ORDER BY LENGTH(c.chunk_text) ASC
+                    LIMIT ?
+                    """,
+                    (like_term, limit),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
     def update_chunk_embedding_id(self, chunk_id: int, embedding_id: str) -> None:
         """Update the stored embedding id for a chunk."""
         with self._get_connection() as conn:
