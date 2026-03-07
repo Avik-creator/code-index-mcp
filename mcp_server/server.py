@@ -290,6 +290,44 @@ def get_file_context(file_path: str, repo_id: str = None, ctx: Context | None = 
 
 
 @mcp.tool()
+@with_concurrency_limit
+def get_file_summary(file_path: str, repo_id: str = None, ctx: Context | None = None):
+    """Get a compact summary for one indexed file."""
+    runtime_indexer = _get_indexer(ctx)
+    resolved_repo_id = runtime_indexer.resolve_repo_id(repo_id) if repo_id else None
+    if repo_id and resolved_repo_id is None:
+        return {"error": f"Repository not found: {repo_id}"}
+
+    file_info = runtime_indexer.db.get_file(resolved_repo_id, file_path)
+    if not file_info:
+        return {"error": "File not found"}
+
+    symbols = runtime_indexer.db.get_symbols_by_file(file_info["id"])
+    chunks = runtime_indexer.db.get_chunks_by_file(file_info["id"])
+    dependencies = runtime_indexer.get_dependencies(file_path, resolved_repo_id) or []
+
+    symbol_type_counts: dict[str, int] = {}
+    for symbol in symbols:
+        symbol_type = symbol.get("symbol_type", "unknown")
+        symbol_type_counts[symbol_type] = symbol_type_counts.get(symbol_type, 0) + 1
+
+    return {
+        "file": file_path,
+        "repo_id": resolved_repo_id,
+        "language": file_info.get("language"),
+        "size": file_info.get("size"),
+        "indexed_at": file_info.get("indexed_at"),
+        "counts": {
+            "symbols": len(symbols),
+            "chunks": len(chunks),
+            "dependencies": len(dependencies),
+            "symbol_types": symbol_type_counts,
+        },
+        "dependencies": dependencies,
+    }
+
+
+@mcp.tool()
 def get_file_watcher_status(ctx: Context | None = None) -> dict[str, Any]:
     """Get watcher status and queue/concurrency stats."""
     runtime_indexer = _get_indexer(ctx)
