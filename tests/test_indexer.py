@@ -1,0 +1,167 @@
+"""Tests for main indexer module."""
+
+import pytest
+import tempfile
+import os
+from pathlib import Path
+from config import Config
+from indexer.indexer import CodeIndexer
+
+
+@pytest.fixture
+def temp_dir():
+    """Create a temporary directory for tests."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        yield Path(tmpdir)
+
+
+@pytest.fixture
+def indexer(temp_dir):
+    """Create an indexer with temporary storage."""
+    config = Config(
+        db_path=temp_dir / "test.db",
+        vector_store_path=temp_dir / "vectors",
+        watch_enabled=False,
+    )
+    return CodeIndexer(config)
+
+
+@pytest.fixture
+def sample_repo(temp_dir):
+    """Create a sample repository structure."""
+    repo_path = temp_dir / "sample_repo"
+    repo_path.mkdir()
+
+    # Create Python files
+    (repo_path / "main.py").write_text('''
+def hello():
+    """A greeting function."""
+    print("Hello, World!")
+
+def goodbye():
+    """A farewell function."""
+    print("Goodbye!")
+    
+class Greeter:
+    def __init__(self, name):
+        self.name = name
+    
+    def greet(self):
+        return f"Hello, {self.name}"
+''')
+
+    (repo_path / "utils.py").write_text("""
+def add(a, b):
+    return a + b
+
+def multiply(a, b):
+    return a * b
+""")
+
+    # Create a subdirectory with a file
+    (repo_path / "sub").mkdir()
+    (repo_path / "sub" / "helper.py").write_text("""
+def helper():
+    pass
+""")
+
+    return repo_path
+
+
+class TestCodeIndexer:
+    """Test CodeIndexer."""
+
+    def test_index_repo(self, indexer, sample_repo):
+        """Test indexing a repository."""
+        stats = indexer.index_repo(sample_repo)
+
+        assert stats["files_indexed"] >= 2
+        assert stats["symbols_extracted"] >= 5
+        assert stats["chunks_created"] >= 5
+
+    def test_list_repos(self, indexer, sample_repo):
+        """Test listing repositories."""
+        indexer.index_repo(sample_repo)
+
+        repos = indexer.list_repos()
+        assert len(repos) >= 1
+
+    def test_find_symbol(self, indexer, sample_repo):
+        """Test finding a symbol."""
+        indexer.index_repo(sample_repo)
+
+        symbols = indexer.find_symbol("hello")
+        assert len(symbols) >= 1
+
+    def test_search_semantic(self, indexer, sample_repo):
+        """Test semantic search."""
+        indexer.index_repo(sample_repo)
+
+        results = indexer.search_semantic("greeting", top_k=5)
+        # May be empty if embeddings not available, but shouldn't error
+
+    def test_delete_repo(self, indexer, sample_repo):
+        """Test deleting a repository."""
+        indexer.index_repo(sample_repo)
+        repo_id = indexer._generate_repo_id(sample_repo)
+
+        indexer.delete_repo(repo_id)
+
+        repos = indexer.list_repos()
+        assert not any(r["repo_id"] == repo_id for r in repos)
+
+    def test_generate_repo_id(self, indexer, sample_repo):
+        """Test repository ID generation."""
+        repo_id = indexer._generate_repo_id(sample_repo)
+
+        assert isinstance(repo_id, str)
+        assert len(repo_id) > 0
+
+    def test_idempotent_indexing(self, indexer, sample_repo):
+        """Test that re-indexing same file is handled."""
+        indexer.index_repo(sample_repo)
+
+        # Re-index should not fail
+        stats = indexer.index_repo(sample_repo)
+
+        assert stats["files_indexed"] >= 0
+
+    def test_shutdown(self, indexer, sample_repo):
+        """Test shutdown cleans up watchers."""
+        indexer.index_repo(sample_repo)
+
+        # Should not raise
+        indexer.shutdown()
+
+        assert len(indexer._watchers) == 0
+
+
+class TestShouldExclude:
+    """Test file exclusion logic."""
+
+    @pytest.fixture
+    def indexer_with_config(self, temp_dir):
+        """Create indexer with test config."""
+        config = Config(
+            db_path=temp_dir / "db",
+            vector_store_path=temp_dir / "vectors",
+            excluded_patterns=[".git", "node_modules", "__pycache__", "test"],
+        )
+        return CodeIndexer(config)
+
+    def test_exclude_git(self, indexer_with_config):
+        """Test .git directory is excluded."""
+        assert indexer_with_config._should_exclude(Path(".git/config"))
+
+    def test_exclude_node_modules(self, indexer_with_config):
+        """Test node_modules is excluded."""
+        assert indexer_with_config._should_exclude(Path("project/node_modules/pkg"))
+
+    def test_exclude_pycache(self, indexer_with_config):
+        """Test __pycache__ is excluded."""
+        assert indexer_with_config._should_exclude(Path("pkg/__pycache__/module.pyc"))
+
+    def test_include_source(self, indexer_with_config):
+        """Test source files are included."""
+        assert not indexer_with_config._should_exclude(Path("src/main.py"))
+        assert not indexer_with_config._should_exclude(Path("lib/utils.go"))

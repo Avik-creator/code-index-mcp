@@ -1,0 +1,199 @@
+"""Tests for storage modules."""
+
+import pytest
+import tempfile
+import os
+from pathlib import Path
+from storage.database import MetadataStore
+from storage.repo import RepoOperations
+from storage.files import FileOperations
+from storage.symbols import SymbolOperations
+
+
+@pytest.fixture
+def temp_db():
+    """Create a temporary database."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "test.db"
+        yield db_path
+
+
+@pytest.fixture
+def metadata_store(temp_db):
+    """Create a metadata store with temporary database."""
+    return MetadataStore(temp_db)
+
+
+class TestMetadataStore:
+    """Test MetadataStore operations."""
+
+    def test_upsert_repo(self, metadata_store):
+        """Test inserting/updating a repository."""
+        metadata_store.upsert_repo("repo1", "/path/to/repo", "test-repo")
+
+        repo = metadata_store.get_repo("repo1")
+        assert repo is not None
+        assert repo["repo_id"] == "repo1"
+        assert repo["path"] == "/path/to/repo"
+        assert repo["name"] == "test-repo"
+
+    def test_upsert_repo_duplicate(self, metadata_store):
+        """Test updating existing repository."""
+        metadata_store.upsert_repo("repo1", "/path/to/repo", "test-repo")
+        metadata_store.upsert_repo("repo1", "/new/path", "updated-name")
+
+        repo = metadata_store.get_repo("repo1")
+        assert repo["path"] == "/new/path"
+        assert repo["name"] == "updated-name"
+
+    def test_list_repos(self, metadata_store):
+        """Test listing repositories."""
+        metadata_store.upsert_repo("repo1", "/path1", "repo1")
+        metadata_store.upsert_repo("repo2", "/path2", "repo2")
+
+        repos = metadata_store.list_repos()
+        assert len(repos) == 2
+
+    def test_upsert_file(self, metadata_store):
+        """Test inserting/updating a file."""
+        metadata_store.upsert_repo("repo1", "/path", "test")
+
+        file_id = metadata_store.upsert_file(
+            "repo1", "src/main.py", "abc123", "python", 1000
+        )
+        assert file_id > 0
+
+        file_info = metadata_store.get_file("repo1", "src/main.py")
+        assert file_info is not None
+        assert file_info["content_hash"] == "abc123"
+        assert file_info["language"] == "python"
+
+    def test_upsert_symbol(self, metadata_store):
+        """Test inserting a symbol."""
+        metadata_store.upsert_repo("repo1", "/path", "test")
+        file_id = metadata_store.upsert_file(
+            "repo1", "src/main.py", "abc", "python", 100
+        )
+
+        sym_id = metadata_store.upsert_symbol(
+            file_id,
+            "test_func",
+            "function",
+            1,
+            10,
+            "def test_func():",
+            "def test_func():\n    pass",
+        )
+        assert sym_id > 0
+
+    def test_find_symbol(self, metadata_store):
+        """Test finding symbols by name."""
+        metadata_store.upsert_repo("repo1", "/path", "test")
+        file_id = metadata_store.upsert_file(
+            "repo1", "src/main.py", "abc", "python", 100
+        )
+        metadata_store.upsert_symbol(
+            file_id,
+            "my_function",
+            "function",
+            1,
+            10,
+            "def my_function():",
+            "def my_function():\n    pass",
+        )
+
+        symbols = metadata_store.find_symbol("my_function", "repo1")
+        assert len(symbols) == 1
+        assert symbols[0]["name"] == "my_function"
+
+    def test_upsert_reference(self, metadata_store):
+        """Test inserting symbol reference."""
+        metadata_store.upsert_repo("repo1", "/path", "test")
+        file_id = metadata_store.upsert_file(
+            "repo1", "src/main.py", "abc", "python", 100
+        )
+
+        sym1_id = metadata_store.upsert_symbol(
+            file_id,
+            "caller",
+            "function",
+            1,
+            5,
+            "def caller():",
+            "def caller():\n    pass",
+        )
+        sym2_id = metadata_store.upsert_symbol(
+            file_id,
+            "callee",
+            "function",
+            7,
+            10,
+            "def callee():",
+            "def callee():\n    pass",
+        )
+
+        metadata_store.upsert_reference(sym1_id, sym2_id, "call")
+
+        refs_to = metadata_store.get_references_to(sym2_id)
+        assert len(refs_to) == 1
+        assert refs_to[0]["name"] == "caller"
+
+    def test_delete_file(self, metadata_store):
+        """Test deleting a file."""
+        metadata_store.upsert_repo("repo1", "/path", "test")
+        metadata_store.upsert_file("repo1", "src/main.py", "abc", "python", 100)
+
+        metadata_store.delete_file("repo1", "src/main.py")
+
+        file_info = metadata_store.get_file("repo1", "src/main.py")
+        assert file_info is None
+
+    def test_delete_repo(self, metadata_store):
+        """Test deleting a repository."""
+        metadata_store.upsert_repo("repo1", "/path", "test")
+        metadata_store.upsert_file("repo1", "src/main.py", "abc", "python", 100)
+
+        metadata_store.delete_repo("repo1")
+
+        repo = metadata_store.get_repo("repo1")
+        assert repo is None
+
+
+class TestRepoOperations:
+    """Test RepoOperations."""
+
+    def test_upsert_get_list(self, temp_db):
+        """Test basic CRUD operations."""
+        store = MetadataStore(temp_db)
+
+        store.upsert_repo("r1", "/p", "n")
+        assert store.get_repo("r1")["path"] == "/p"
+        assert len(store.list_repos()) == 1
+
+
+class TestFileOperations:
+    """Test FileOperations."""
+
+    def test_file_crud(self, temp_db):
+        """Test file operations."""
+        store = MetadataStore(temp_db)
+        store.upsert_repo("r1", "/p", "n")
+
+        fid = store.upsert_file("r1", "f.py", "h", "python", 100)
+        assert store.get_file("r1", "f.py")["content_hash"] == "h"
+
+
+class TestSymbolOperations:
+    """Test SymbolOperations."""
+
+    def test_symbol_crud(self, temp_db):
+        """Test symbol operations."""
+        store = MetadataStore(temp_db)
+        store.upsert_repo("r1", "/p", "n")
+        fid = store.upsert_file("r1", "f.py", "h", "python", 100)
+
+        sid = store.upsert_symbol(fid, "foo", "function", 1, 5, "foo()", "foo()")
+        symbols = store.get_symbols_by_file(fid)
+
+        assert len(symbols) == 1
+        assert symbols[0]["name"] == "foo"

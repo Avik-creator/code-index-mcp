@@ -1,0 +1,56 @@
+"""Tests for configuration module."""
+
+import pytest
+from pathlib import Path
+from config import Config, get_config
+
+
+class TestConfig:
+    """Test configuration defaults and behavior."""
+
+    def test_default_values(self):
+        """Test default configuration values."""
+        config = Config()
+
+        assert config.project_root == Path(__file__).parent.parent
+        assert config.embedding_model == "sentence-transformers/all-MiniLM-L6-v2"
+        assert config.chunk_size == 1000
+        assert config.chunk_overlap == 300
+        assert config.watch_enabled is True
+        assert config.watch_debounce_ms == 500
+
+    def test_included_patterns_default(self):
+        """Test default included patterns."""
+        config = Config()
+
+        assert "*.py" in config.included_patterns
+        assert "*.js" in config.included_patterns
+        assert "*.ts" in config.included_patterns
+        assert "*.go" in config.included_patterns
+
+    def test_excluded_patterns_default(self):
+        """Test default excluded patterns."""
+        config = Config()
+
+        assert "node_modules" in config.excluded_patterns
+        assert ".git" in config.excluded_patterns
+        assert "__pycache__" in config.excluded_patterns
+
+    def test_custom_included_patterns(self):
+        """Test custom included patterns."""
+        config = Config(included_patterns=["*.py", "*.rs"])
+
+        assert config.included_patterns == ["*.py", "*.rs"]
+
+    def test_custom_excluded_patterns(self):
+        """Test custom excluded patterns."""
+        config = Config(excluded_patterns=[".test"])
+
+        assert config.excluded_patterns == [".test"]
+
+    def test_get_config_singleton(self):
+        """Test get_config returns singleton."""
+        config1 = get_config()
+        config2 = get_config()
+
+        assert config1 is config2
