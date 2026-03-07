@@ -1,0 +1,298 @@
+"""Main indexer orchestrating AST and semantic pipelines."""
+
+import hashlib
+from pathlib import Path
+from datetime import datetime
+from typing import Optional
+from threading import Thread, Event
+
+from config import Config
+from storage.database import MetadataStore
+from storage.vectorstore import VectorStore, EmbeddingGenerator
+from indexer.ast_extractor import ASTExtractor, detect_language
+from indexer.chunking import ChunkGenerator
+
+
+class CodeIndexer:
+    """Main indexer that coordinates AST and semantic pipelines."""
+
+    def __init__(self, config: Config):
+        self.config = config
+        self.db = MetadataStore(config.db_path)
+        self.vector_store = VectorStore(config.vector_store_path)
+        self.embedding_generator = EmbeddingGenerator(config.embedding_model)
+        self.ast_extractor = ASTExtractor()
+        self.chunk_generator = ChunkGenerator(config.chunk_size, config.chunk_overlap)
+        self._watchers: dict[str, "_FileWatcher"] = {}
+        self._stop_event = Event()
+
+    def index_repo(self, repo_path: Path, repo_name: Optional[str] = None) -> dict:
+        """Index an entire repository and start watching for changes."""
+        repo_name = repo_name or repo_path.name
+        repo_id = self._generate_repo_id(repo_path)
+
+        self.db.upsert_repo(repo_id, str(repo_path), repo_name)
+
+        stats = {"files_indexed": 0, "symbols_extracted": 0, "chunks_created": 0}
+
+        for file_path in self._get_files_to_index(repo_path):
+            try:
+                file_stats = self._index_file(repo_id, file_path)
+                stats["files_indexed"] += 1
+                stats["symbols_extracted"] += file_stats["symbols"]
+                stats["chunks_created"] += file_stats["chunks"]
+            except Exception as e:
+                print(f"Error indexing {file_path}: {e}")
+
+        if self.config.watch_enabled and repo_path.exists():
+            self._start_watcher(repo_id, repo_path)
+
+        return stats
+
+    def _start_watcher(self, repo_id: str, repo_path: Path) -> None:
+        """Start file watcher for a repository."""
+        if repo_id in self._watchers:
+            return
+
+        watcher = _FileWatcher(repo_path, self, self.config.watch_debounce_ms)
+        watcher.start()
+        self._watchers[repo_id] = watcher
+
+    def _stop_watcher(self, repo_id: str) -> None:
+        """Stop file watcher for a repository."""
+        if repo_id in self._watchers:
+            self._watchers[repo_id].stop()
+            del self._watchers[repo_id]
+
+    def shutdown(self) -> None:
+        """Stop all watchers."""
+        self._stop_event.set()
+        for watcher in self._watchers.values():
+            watcher.stop()
+        self._watchers.clear()
+
+    def index_file(self, repo_path: Path, file_path: Path) -> dict:
+        """Index a single file."""
+        repo_id = self._generate_repo_id(repo_path)
+        return self._index_file(repo_id, file_path)
+
+    def _index_file(self, repo_id: str, file_path: Path) -> dict:
+        """Index a single file (internal)."""
+        content = file_path.read_text(encoding="utf-8", errors="ignore")
+        content_hash = hashlib.sha256(content.encode()).hexdigest()
+
+        existing_file = self.db.get_file(repo_id, str(file_path))
+        if existing_file and existing_file["content_hash"] == content_hash:
+            return {"symbols": 0, "chunks": 0}
+
+        self.db.delete_file(repo_id, str(file_path))
+
+        language = detect_language(file_path) or "unknown"
+        file_id = self.db.upsert_file(
+            repo_id=repo_id,
+            file_path=str(file_path),
+            content_hash=content_hash,
+            language=language,
+            size=len(content),
+        )
+
+        symbols, refs = self.ast_extractor.extract(file_path, content)
+
+        symbol_id_map = {}
+        for symbol in symbols:
+            sym_id = self.db.upsert_symbol(
+                file_id=file_id,
+                name=symbol.name,
+                symbol_type=symbol.symbol_type,
+                start_line=symbol.start_line,
+                end_line=symbol.end_line,
+                signature=symbol.signature,
+                full_content=symbol.full_content,
+            )
+            symbol_id_map[symbol.name] = sym_id
+
+        for ref in refs:
+            if ref.to_name in symbol_id_map:
+                from_id = symbol_id_map.get(ref.from_name, 0)
+                if from_id:
+                    self.db.upsert_reference(
+                        from_id, symbol_id_map[ref.to_name], ref.reference_type
+                    )
+
+        chunks = self.chunk_generator.chunk_file(content, symbols)
+
+        for chunk in chunks:
+            chunk_id = self.db.upsert_chunk(
+                file_id=file_id,
+                symbol_id=symbol_id_map.get(chunk.symbol_name),
+                chunk_text=chunk.text,
+                start_line=chunk.start_line,
+                end_line=chunk.end_line,
+            )
+
+            if len(chunk.text) > 10:
+                vector = self.embedding_generator.embed_single(chunk.text)
+                self.vector_store.add_chunk(
+                    chunk_text=chunk.text,
+                    file_path=str(file_path),
+                    repo_id=repo_id,
+                    symbol_name=chunk.symbol_name,
+                    start_line=chunk.start_line,
+                    end_line=chunk.end_line,
+                    vector=vector,
+                )
+
+        return {"symbols": len(symbols), "chunks": len(chunks)}
+
+    def _get_files_to_index(self, repo_path: Path):
+        """Get all files to index from a repository."""
+        for pattern in self.config.included_patterns:
+            yield from repo_path.rglob(pattern)
+
+        for file_path in repo_path.rglob("*"):
+            if file_path.is_file() and not self._should_exclude(file_path):
+                yield file_path
+
+    def _should_exclude(self, file_path: Path) -> bool:
+        """Check if a file should be excluded."""
+        parts = file_path.parts
+
+        for excluded in self.config.excluded_patterns:
+            if excluded.startswith("."):
+                for part in parts:
+                    if part.startswith(excluded):
+                        return True
+            elif excluded in parts:
+                return True
+
+        return False
+
+    def _generate_repo_id(self, repo_path: Path) -> str:
+        """Generate a unique ID for a repository."""
+        return hashlib.sha256(str(repo_path.resolve()).encode()).hexdigest()[:16]
+
+    def search_semantic(
+        self, query: str, repo_id: str = None, top_k: int = 10
+    ) -> list[dict]:
+        """Search using semantic embeddings."""
+        query_vector = self.embedding_generator.embed_single(query)
+        return self.vector_store.search(query_vector, repo_id, top_k)
+
+    def find_symbol(self, name: str, repo_id: str = None) -> list[dict]:
+        """Find symbols by name."""
+        return self.db.find_symbol(name, repo_id)
+
+    def get_references(self, symbol_id: int) -> dict:
+        """Get references to and from a symbol."""
+        return {
+            "to": self.db.get_references_to(symbol_id),
+            "from": self.db.get_references_from(symbol_id),
+        }
+
+    def get_call_graph(self, symbol_id: int, depth: int = 3) -> dict:
+        """Get call graph for a symbol."""
+        return self.db.get_call_graph(symbol_id, depth)
+
+    def list_repos(self) -> list[dict]:
+        """List all indexed repositories."""
+        return self.db.list_repos()
+
+    def delete_repo(self, repo_id: str) -> None:
+        """Delete a repository and all its data."""
+        self._stop_watcher(repo_id)
+        self.db.delete_repo(repo_id)
+        self.vector_store.delete_by_repo(repo_id)
+
+
+class _FileWatcher:
+    """Internal file watcher using Git for change detection."""
+
+    def __init__(self, repo_path: Path, indexer: CodeIndexer, debounce_ms: int = 500):
+        self.repo_path = repo_path
+        self.indexer = indexer
+        self.debounce_ms = debounce_ms / 1000.0
+        self._stop_event = Event()
+        self._last_hash = self._get_git_hash()
+        self._thread: Thread | None = None
+
+    def start(self):
+        """Start watching for file changes."""
+        self._stop_event.clear()
+        self._thread = Thread(target=self._watch_loop, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        """Stop watching for changes."""
+        self._stop_event.set()
+        if self._thread:
+            self._thread.join(timeout=2)
+
+    def _watch_loop(self):
+        """Main watching loop."""
+        import time
+        import subprocess
+
+        while not self._stop_event.is_set():
+            time.sleep(self.debounce_ms)
+
+            current_hash = self._get_git_hash()
+            if current_hash == self._last_hash:
+                continue
+
+            try:
+                result = subprocess.run(
+                    ["git", "status", "--porcelain"],
+                    cwd=self.repo_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+
+                for line in result.stdout.strip().split("\n"):
+                    if not line:
+                        continue
+
+                    status = line[:2]
+                    file_path = line[3:].strip()
+
+                    if "D" in status:
+                        self._handle_deletion(file_path)
+                    elif status.strip():
+                        self._handle_modification(file_path)
+
+            except Exception as e:
+                print(f"Error watching {self.repo_path}: {e}")
+
+            self._last_hash = current_hash
+
+    def _get_git_hash(self) -> str:
+        """Get current Git HEAD hash."""
+        import subprocess
+
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=self.repo_path,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            return result.stdout.strip()
+        except Exception:
+            return ""
+
+    def _handle_deletion(self, file_path: str):
+        """Handle file deletion."""
+        try:
+            repo_id = self.indexer._generate_repo_id(self.repo_path)
+            self.indexer.db.delete_file(repo_id, file_path)
+            self.indexer.vector_store.delete_by_file(file_path, repo_id)
+        except Exception as e:
+            print(f"Error handling deletion: {e}")
+
+    def _handle_modification(self, file_path: str):
+        """Handle file modification."""
+        try:
+            self.indexer.index_file(self.repo_path, self.repo_path / file_path)
+        except Exception as e:
+            print(f"Error handling modification: {e}")
