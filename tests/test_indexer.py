@@ -125,7 +125,7 @@ class TestCodeIndexer:
     def test_search_code_falls_back_to_keyword_when_semantic_empty(
         self, indexer, sample_repo
     ):
-        """Hybrid search should use keyword matching when semantic search has no hits."""
+        """Hybrid search should use text fallback when semantic search has no hits."""
         indexer.index_repo(sample_repo)
         indexer.vector_store.search = lambda *_args, **_kwargs: []
 
@@ -133,7 +133,31 @@ class TestCodeIndexer:
 
         assert isinstance(results, list)
         assert len(results) >= 1
-        assert results[0].get("match_type") == "keyword"
+        assert results[0].get("match_type") in {"grep", "keyword"}
+
+    def test_search_code_prefers_cli_text_fallback(self, indexer, sample_repo):
+        """CLI text fallback should be used before DB keyword fallback."""
+        indexer.index_repo(sample_repo)
+        indexer.vector_store.search = lambda *_args, **_kwargs: []
+        indexer._search_text_fallback = lambda *_args, **_kwargs: [
+            {
+                "id": "text:/tmp/sample.py:1",
+                "chunk_text": "hello world",
+                "file_path": "/tmp/sample.py",
+                "repo_id": "repo",
+                "symbol_name": "",
+                "start_line": 1,
+                "end_line": 1,
+                "distance": None,
+                "match_type": "grep",
+            }
+        ]
+
+        results = indexer.search_code("hello", top_k=5)
+
+        assert isinstance(results, list)
+        assert len(results) == 1
+        assert results[0]["match_type"] == "grep"
 
     def test_search_semantic_accepts_repo_name(self, indexer, sample_repo):
         """Test semantic search when repo name is provided."""
