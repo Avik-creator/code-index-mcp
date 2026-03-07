@@ -106,12 +106,29 @@ class TestCodeIndexer:
         assert isinstance(symbols, list)
         assert any(symbol["name"] == "hello" for symbol in symbols)
 
+    def test_find_symbol_accepts_repo_name(self, indexer, sample_repo):
+        """Test finding a symbol when repo name is provided."""
+        repo_name = "sample_repo_named"
+        indexer.index_repo(sample_repo, repo_name=repo_name)
+
+        symbols = indexer.find_symbol("hello", repo_id=repo_name)
+        assert isinstance(symbols, list)
+        assert any(symbol["name"] == "hello" for symbol in symbols)
+
     def test_search_semantic(self, indexer, sample_repo):
         """Test semantic search."""
         indexer.index_repo(sample_repo)
 
         results = indexer.search_semantic("greeting", top_k=5)
         # May be empty if embeddings not available, but shouldn't error
+
+    def test_search_semantic_accepts_repo_name(self, indexer, sample_repo):
+        """Test semantic search when repo name is provided."""
+        repo_name = "sample_repo_named"
+        indexer.index_repo(sample_repo, repo_name=repo_name)
+
+        results = indexer.search_semantic("greeting", repo_id=repo_name, top_k=5)
+        assert isinstance(results, list)
 
     def test_delete_repo(self, indexer, sample_repo):
         """Test deleting a repository."""
@@ -122,6 +139,16 @@ class TestCodeIndexer:
 
         repos = indexer.list_repos()
         assert not any(r["repo_id"] == repo_id for r in repos)
+
+    def test_delete_repo_accepts_repo_name(self, indexer, sample_repo):
+        """Test deleting a repository by name."""
+        repo_name = "sample_repo_named"
+        indexer.index_repo(sample_repo, repo_name=repo_name)
+
+        indexer.delete_repo(repo_name)
+
+        repos = indexer.list_repos()
+        assert not any(r["name"] == repo_name for r in repos)
 
     def test_generate_repo_id(self, indexer, sample_repo):
         """Test repository ID generation."""

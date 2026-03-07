@@ -492,12 +492,18 @@ class CodeIndexer:
         self, query: str, repo_id: str = None, top_k: int = 10
     ) -> list[dict]:
         """Search using semantic embeddings."""
+        resolved_repo_id = self.resolve_repo_id(repo_id)
+        if repo_id and resolved_repo_id is None:
+            return []
         query_vector = self.embedding_generator.embed_single(query)
-        return self.vector_store.search(query_vector, repo_id, top_k)
+        return self.vector_store.search(query_vector, resolved_repo_id, top_k)
 
     def find_symbol(self, name: str, repo_id: str = None) -> list[dict]:
         """Find symbols by name."""
-        return self.db.find_symbol(name, repo_id)
+        resolved_repo_id = self.resolve_repo_id(repo_id)
+        if repo_id and resolved_repo_id is None:
+            return []
+        return self.db.find_symbol(name, resolved_repo_id)
 
     def get_references(self, symbol_id: int) -> dict:
         """Get references to and from a symbol."""
@@ -516,9 +522,24 @@ class CodeIndexer:
 
     def delete_repo(self, repo_id: str) -> None:
         """Delete a repository and all its data."""
-        self._stop_watcher(repo_id)
-        self.db.delete_repo(repo_id)
-        self.vector_store.delete_by_repo(repo_id)
+        resolved_repo_id = self.resolve_repo_id(repo_id) or repo_id
+        self._stop_watcher(resolved_repo_id)
+        self.db.delete_repo(resolved_repo_id)
+        self.vector_store.delete_by_repo(resolved_repo_id)
+
+    def resolve_repo_id(self, repo_identifier: str | None) -> str | None:
+        """Resolve a repo identifier that can be a repo_id or a repo name."""
+        if not repo_identifier:
+            return None
+
+        if self.db.get_repo(repo_identifier):
+            return repo_identifier
+
+        for repo in self.db.list_repos():
+            if repo.get("name") == repo_identifier:
+                return repo.get("repo_id")
+
+        return None
 
 
 class _FileWatcher:

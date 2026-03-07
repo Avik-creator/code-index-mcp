@@ -26,15 +26,21 @@ def index_repository(path: str, name: str = None):
 @mcp.tool()
 def search_code(query: str, repo_id: str = None, top_k: int = 10):
     """Search code using semantic embeddings. Best for natural language queries about code."""
-    results = indexer.search_semantic(query, repo_id, top_k)
-    return {"query": query, "results": results}
+    resolved_repo_id = indexer.resolve_repo_id(repo_id) if repo_id else None
+    if repo_id and resolved_repo_id is None:
+        return {"error": f"Repository not found: {repo_id}"}
+    results = indexer.search_semantic(query, resolved_repo_id, top_k)
+    return {"query": query, "repo_id": resolved_repo_id, "results": results}
 
 
 @mcp.tool()
 def find_symbol(name: str, repo_id: str = None):
     """Find a symbol (function, class, etc.) by name across indexed repositories."""
-    symbols = indexer.find_symbol(name, repo_id)
-    return {"name": name, "symbols": symbols}
+    resolved_repo_id = indexer.resolve_repo_id(repo_id) if repo_id else None
+    if repo_id and resolved_repo_id is None:
+        return {"error": f"Repository not found: {repo_id}"}
+    symbols = indexer.find_symbol(name, resolved_repo_id)
+    return {"name": name, "repo_id": resolved_repo_id, "symbols": symbols}
 
 
 @mcp.tool()
@@ -54,7 +60,10 @@ def get_call_graph(symbol_id: int, depth: int = 3):
 @mcp.tool()
 def get_dependencies(file_path: str, repo_id: str = None):
     """Get dependencies (imports) for a file."""
-    file_info = indexer.db.get_file(repo_id, file_path)
+    resolved_repo_id = indexer.resolve_repo_id(repo_id) if repo_id else None
+    if repo_id and resolved_repo_id is None:
+        return {"error": f"Repository not found: {repo_id}"}
+    file_info = indexer.db.get_file(resolved_repo_id, file_path)
     if not file_info:
         return {"error": "File not found"}
 
@@ -74,14 +83,20 @@ def list_repositories():
 @mcp.tool()
 def delete_repository(repo_id: str):
     """Delete a repository and all its indexed data."""
-    indexer.delete_repo(repo_id)
-    return {"deleted": repo_id}
+    resolved_repo_id = indexer.resolve_repo_id(repo_id)
+    if resolved_repo_id is None:
+        return {"error": f"Repository not found: {repo_id}"}
+    indexer.delete_repo(resolved_repo_id)
+    return {"deleted": resolved_repo_id}
 
 
 @mcp.tool()
 def get_file_context(file_path: str, repo_id: str = None):
     """Get detailed context about a file including its symbols and chunks."""
-    file_info = indexer.db.get_file(repo_id, file_path)
+    resolved_repo_id = indexer.resolve_repo_id(repo_id) if repo_id else None
+    if repo_id and resolved_repo_id is None:
+        return {"error": f"Repository not found: {repo_id}"}
+    file_info = indexer.db.get_file(resolved_repo_id, file_path)
     if not file_info:
         return {"error": "File not found"}
 
