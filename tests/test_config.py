@@ -1,6 +1,5 @@
 """Tests for configuration module."""
 
-import pytest
 from pathlib import Path
 from config import Config, get_config
 

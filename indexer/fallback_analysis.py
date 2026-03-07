@@ -14,9 +14,9 @@ _JS_IMPORT_RE = re.compile(
     r"^\s*import\s+(?:.+?\s+from\s+)?[\"']([^\"']+)[\"']", re.MULTILINE
 )
 _REQUIRE_RE = re.compile(r"require\([\"']([^\"']+)[\"']\)")
-_GO_SINGLE_IMPORT_RE = re.compile(r'^\s*import\s+[\"`]([^\"`]+)[\"`]\s*$')
+_GO_SINGLE_IMPORT_RE = re.compile(r"^\s*import\s+[\"`]([^\"`]+)[\"`]\s*$")
 _GO_BLOCK_IMPORT_RE = re.compile(r"^\s*import\s*\((.*?)\)", re.MULTILINE | re.DOTALL)
-_QUOTED_TOKEN_RE = re.compile(r'[\"`]([^\"`]+)[\"`]')
+_QUOTED_TOKEN_RE = re.compile(r"[\"`]([^\"`]+)[\"`]")
 
 
 def _symbol_row(db, symbol_id: int) -> dict[str, Any] | None:
@@ -81,7 +81,9 @@ def infer_references(db, symbol_id: int) -> dict[str, list[dict[str, Any]]]:
     return {"to": to_refs, "from": from_refs}
 
 
-def infer_call_graph(db, symbol_id: int, depth: int = 3) -> dict[int, dict[str, list[int]]]:
+def infer_call_graph(
+    db, symbol_id: int, depth: int = 3
+) -> dict[int, dict[str, list[int]]]:
     """Infer a single-hop call graph from inferred references."""
     refs = infer_references(db, symbol_id)
     calls = [item["id"] for item in refs["from"] if item.get("id") is not None]
@@ -90,7 +92,9 @@ def infer_call_graph(db, symbol_id: int, depth: int = 3) -> dict[int, dict[str, 
     return {symbol_id: {"calls": calls, "called_by": called_by}}
 
 
-def infer_dependencies(file_path: str, symbols: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def infer_dependencies(
+    file_path: str, symbols: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     """Infer import dependencies from content when import symbols are missing."""
     explicit = [s for s in symbols if s.get("symbol_type") == "import"]
     if explicit:

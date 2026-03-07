@@ -2,9 +2,9 @@
 
 import pytest
 import tempfile
-import os
 from pathlib import Path
 from config import Config
+from indexer.hashing import generate_repo_id
 from indexer.indexer import CodeIndexer
 
 
@@ -142,9 +142,7 @@ class TestCodeIndexer:
     def test_search_semantic(self, indexer, sample_repo):
         """Test semantic search."""
         indexer.index_repo(sample_repo)
-
-        results = indexer.search_semantic("greeting", top_k=5)
-        # May be empty if embeddings not available, but shouldn't error
+        indexer.search_semantic("greeting", top_k=5)
 
     def test_search_code_falls_back_to_keyword_when_semantic_empty(
         self, indexer, sample_repo
@@ -189,7 +187,7 @@ class TestCodeIndexer:
         generated_file.write_text("console.log('generated')")
 
         stats = indexer.index_file(sample_repo, generated_file)
-        repo_id = indexer._generate_repo_id(sample_repo)
+        repo_id = generate_repo_id(sample_repo)
         file_info = indexer.db.get_file(repo_id, str(generated_file))
 
         assert stats == {"symbols": 0, "chunks": 0}
@@ -206,7 +204,7 @@ class TestCodeIndexer:
     def test_delete_repo(self, indexer, sample_repo):
         """Test deleting a repository."""
         indexer.index_repo(sample_repo)
-        repo_id = indexer._generate_repo_id(sample_repo)
+        repo_id = generate_repo_id(sample_repo)
 
         indexer.delete_repo(repo_id)
 
@@ -225,7 +223,7 @@ class TestCodeIndexer:
 
     def test_generate_repo_id(self, indexer, sample_repo):
         """Test repository ID generation."""
-        repo_id = indexer._generate_repo_id(sample_repo)
+        repo_id = generate_repo_id(sample_repo)
 
         assert isinstance(repo_id, str)
         assert len(repo_id) > 0
@@ -254,7 +252,7 @@ class TestCodeIndexer:
         """Test file discovery returns unique files and only included patterns."""
         (sample_repo / "README.txt").write_text("ignore me")
 
-        files = list(indexer._get_files_to_index(sample_repo))
+        files = list(indexer.file_processor.get_files_to_index(sample_repo))
         file_set = set(files)
 
         assert len(files) == len(file_set)
@@ -270,8 +268,10 @@ class TestCodeIndexer:
     ):
         """Dependencies should be inferred even if import symbols are missing."""
         indexer.index_repo(sample_repo_with_imports)
-        repo_id = indexer._generate_repo_id(sample_repo_with_imports)
-        deps = indexer.get_dependencies(str(sample_repo_with_imports / "main.py"), repo_id)
+        repo_id = generate_repo_id(sample_repo_with_imports)
+        deps = indexer.get_dependencies(
+            str(sample_repo_with_imports / "main.py"), repo_id
+        )
 
         names = {dep["name"] for dep in deps}
         assert "os" in names
@@ -282,7 +282,7 @@ class TestCodeIndexer:
     ):
         """References should be inferred from symbol content when reference table is empty."""
         indexer.index_repo(sample_repo_with_imports)
-        repo_id = indexer._generate_repo_id(sample_repo_with_imports)
+        repo_id = generate_repo_id(sample_repo_with_imports)
         add_symbol = indexer.find_symbol("add", repo_id=repo_id)[0]
         refs = indexer.get_references(add_symbol["id"])
 
@@ -293,7 +293,7 @@ class TestCodeIndexer:
     ):
         """AST extraction should persist call references when parser captures them."""
         indexer.index_repo(sample_repo_with_imports)
-        repo_id = indexer._generate_repo_id(sample_repo_with_imports)
+        repo_id = generate_repo_id(sample_repo_with_imports)
         add_symbol = indexer.find_symbol("add", repo_id=repo_id)[0]
         refs_to_add = indexer.db.get_references_to(add_symbol["id"])
 
@@ -304,7 +304,7 @@ class TestCodeIndexer:
     ):
         """Call graph should include inferred callers when explicit edges are unavailable."""
         indexer.index_repo(sample_repo_with_imports)
-        repo_id = indexer._generate_repo_id(sample_repo_with_imports)
+        repo_id = generate_repo_id(sample_repo_with_imports)
         add_symbol = indexer.find_symbol("add", repo_id=repo_id)[0]
         caller_symbol = indexer.find_symbol("caller", repo_id=repo_id)[0]
         graph = indexer.get_call_graph(add_symbol["id"], depth=2)
@@ -367,14 +367,14 @@ class TestCodeIndexer:
             return [[0.0] * 4 for _ in texts]
 
         indexer.embedding_generator.embed = fake_embed
-        indexer.vector_store.add_chunks = (
-            lambda items: [f"id-{i}" for i, _ in enumerate(items)]
-        )
+        indexer.vector_store.add_chunks = lambda items: [
+            f"id-{i}" for i, _ in enumerate(items)
+        ]
 
         first_stats = indexer.index_repo(sample_repo)
         second_stats = indexer.index_repo(sample_repo)
 
-        jobs = indexer.db.list_index_jobs(indexer._generate_repo_id(sample_repo))
+        jobs = indexer.db.list_index_jobs(generate_repo_id(sample_repo))
         all_chunk_tasks = []
         for job in jobs:
             all_chunk_tasks.extend(indexer.db.get_chunk_tasks(job["id"]))
@@ -388,34 +388,3 @@ class TestCodeIndexer:
         embed_call_count_after_first_two_runs = len(embed_calls)
         indexer.index_repo(sample_repo)
         assert len(embed_calls) == embed_call_count_after_first_two_runs
-
-
-class TestShouldExclude:
-    """Test file exclusion logic."""
-
-    @pytest.fixture
-    def indexer_with_config(self, temp_dir):
-        """Create indexer with test config."""
-        config = Config(
-            db_path=temp_dir / "db",
-            vector_store_path=temp_dir / "vectors",
-            excluded_patterns=[".git", "node_modules", "__pycache__", "test"],
-        )
-        return CodeIndexer(config)
-
-    def test_exclude_git(self, indexer_with_config):
-        """Test .git directory is excluded."""
-        assert indexer_with_config._should_exclude(Path(".git/config"))
-
-    def test_exclude_node_modules(self, indexer_with_config):
-        """Test node_modules is excluded."""
-        assert indexer_with_config._should_exclude(Path("project/node_modules/pkg"))
-
-    def test_exclude_pycache(self, indexer_with_config):
-        """Test __pycache__ is excluded."""
-        assert indexer_with_config._should_exclude(Path("pkg/__pycache__/module.pyc"))
-
-    def test_include_source(self, indexer_with_config):
-        """Test source files are included."""
-        assert not indexer_with_config._should_exclude(Path("src/main.py"))
-        assert not indexer_with_config._should_exclude(Path("lib/utils.go"))

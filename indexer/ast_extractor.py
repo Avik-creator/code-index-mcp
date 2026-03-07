@@ -135,7 +135,9 @@ class ASTExtractor:
                 capture_name, nodes = reference_capture
                 ref_node = nodes[0]
                 ref_type = capture_name.split(".", 1)[1]
-                from_name = self._find_enclosing_symbol_name(ref_node, definition_ranges)
+                from_name = self._find_enclosing_symbol_name(
+                    ref_node, definition_ranges
+                )
                 if not from_name:
                     continue
                 ref_key = (
@@ -190,7 +192,9 @@ class ASTExtractor:
 
     def available_languages(self) -> dict[str, bool]:
         """Return availability for registered languages."""
-        return {spec.name: spec.is_available() for spec in set(EXTENSION_TO_SPEC.values())}
+        return {
+            spec.name: spec.is_available() for spec in set(EXTENSION_TO_SPEC.values())
+        }
 
     @staticmethod
     def _first_capture(captures: dict[str, list], capture_name: str):

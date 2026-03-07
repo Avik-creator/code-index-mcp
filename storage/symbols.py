@@ -204,7 +204,9 @@ class SymbolOperations:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def search_chunks(self, query: str, repo_id: str | None = None, limit: int = 10) -> list[dict]:
+    def search_chunks(
+        self, query: str, repo_id: str | None = None, limit: int = 10
+    ) -> list[dict]:
         """Keyword-search chunk text."""
         with self._get_connection() as conn:
             conn.row_factory = sqlite3.Row

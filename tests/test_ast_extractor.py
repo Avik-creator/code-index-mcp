@@ -70,7 +70,9 @@ def hello_world():
 '''
         symbols, refs = extractor.extract(Path("test.py"), code)
 
-        assert any(s.name == "hello_world" and s.symbol_type == "function" for s in symbols)
+        assert any(
+            s.name == "hello_world" and s.symbol_type == "function" for s in symbols
+        )
         assert any(r.to_name == "print" and r.reference_type == "call" for r in refs)
         assert any(r.from_name == "hello_world" and r.to_name == "print" for r in refs)
 

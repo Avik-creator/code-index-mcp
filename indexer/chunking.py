@@ -88,11 +88,17 @@ class ChunkGenerator:
                     )
                 )
 
-                avg_chars_per_line = max(1, len(chunk_text) // max(1, len(current_chunk)))
+                avg_chars_per_line = max(
+                    1, len(chunk_text) // max(1, len(current_chunk))
+                )
                 overlap_line_count = max(0, self.chunk_overlap // avg_chars_per_line)
-                overlap_line_count = min(overlap_line_count, max(0, len(current_chunk) - 1))
+                overlap_line_count = min(
+                    overlap_line_count, max(0, len(current_chunk) - 1)
+                )
                 overlap_lines = (
-                    current_chunk[-overlap_line_count:] if overlap_line_count > 0 else []
+                    current_chunk[-overlap_line_count:]
+                    if overlap_line_count > 0
+                    else []
                 )
                 start_line = i - len(overlap_lines) + 2
                 current_chunk = overlap_lines.copy()

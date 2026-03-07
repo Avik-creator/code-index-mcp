@@ -1,23 +1,28 @@
 """Main indexer orchestrating AST and semantic pipelines."""
 
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Lock, Thread
 from typing import Optional
-from threading import Thread, Event, Lock
-from queue import Queue, Empty
 
 from config import Config
-from storage.database import MetadataStore
-from storage.vectorstore import VectorStore, EmbeddingGenerator
 from indexer.ast_extractor import ASTExtractor, detect_language
 from indexer.chunking import ChunkGenerator
-from indexer.watcher import FileWatcher
+from indexer.fallback_analysis import (
+    infer_call_graph,
+    infer_dependencies,
+    infer_references,
+)
 from indexer.file_processor import FileProcessor
-from indexer.fallback_analysis import infer_call_graph, infer_dependencies, infer_references
+from indexer.hashing import chunk_hash, generate_repo_id, hash_file
 from indexer.reference_linker import rebuild_repo_references
-from storage.search import SearchEngine
+from indexer.watcher import FileWatcher
+from storage.database import MetadataStore
 from storage.embedding_processor import EmbeddingProcessor
+from storage.embedding_processor import VectorWriteTask
+from storage.search import SearchEngine
+from storage.vectorstore import EmbeddingGenerator, VectorStore
 
 
 @dataclass
@@ -55,18 +60,17 @@ class CodeIndexer:
             self.db, config, self.embedding_generator, self.vector_store
         )
         self._watchers: dict[str, "FileWatcher"] = {}
-        self._stop_event = Event()
 
     def index_repo(self, repo_path: Path, repo_name: Optional[str] = None) -> dict:
         """Index an entire repository and start watching for changes."""
         repo_name = repo_name or repo_path.name
-        repo_id = self._generate_repo_id(repo_path)
+        repo_id = generate_repo_id(repo_path)
 
         self.db.upsert_repo(repo_id, str(repo_path), repo_name)
         job_id = self.db.create_index_job(repo_id, status="running_structural")
 
         stats = {"files_indexed": 0, "symbols_extracted": 0, "chunks_created": 0}
-        files_to_index = list(self._get_files_to_index(repo_path))
+        files_to_index = list(self.file_processor.get_files_to_index(repo_path))
         workers = max(1, self.config.indexing_workers)
         file_queue: Queue[tuple[int, Path]] = Queue(
             maxsize=max(1, self.config.file_queue_size)
@@ -74,16 +78,14 @@ class CodeIndexer:
         embedding_queue: Queue[_EmbeddingTask | None] = Queue(
             maxsize=max(1, self.config.embedding_queue_size)
         )
-        vector_queue: Queue = Queue(
-            maxsize=max(1, self.config.embedding_queue_size)
-        )
+        vector_queue: Queue = Queue(maxsize=max(1, self.config.embedding_queue_size))
         stats_lock = Lock()
 
         file_task_count = 0
         for file_path in files_to_index:
-            if self._should_skip_file(file_path):
+            if self.file_processor.should_skip_file(file_path):
                 continue
-            content_hash = self._hash_file(file_path)
+            content_hash = hash_file(file_path)
             language = detect_language(file_path) or "unknown"
             file_task_id = self.db.create_file_task(
                 job_id, repo_id, str(file_path), content_hash, language
@@ -122,30 +124,30 @@ class CodeIndexer:
                 task = embedding_queue.get()
                 if task is None:
                     if batch:
-                        self._embed_batch(batch, vector_queue)
+                        self.embedding_processor.embed_batch(batch, vector_queue)
                     embedding_queue.task_done()
                     return
 
                 batch.append(task)
                 if len(batch) >= max(1, self.config.embedding_batch_size):
-                    self._embed_batch(batch, vector_queue)
+                    self.embedding_processor.embed_batch(batch, vector_queue)
                     batch = []
                 embedding_queue.task_done()
 
         def _vector_writer():
-            batch: list[_VectorWriteTask] = []
+            batch: list[VectorWriteTask] = []
             batch_size = max(1, self.config.vector_write_batch_size)
             while True:
                 task = vector_queue.get()
                 if task is None:
                     if batch:
-                        self._flush_vector_batch(batch)
+                        self.embedding_processor.flush_vector_batch(batch)
                     vector_queue.task_done()
                     return
 
                 batch.append(task)
                 if len(batch) >= batch_size:
-                    self._flush_vector_batch(batch)
+                    self.embedding_processor.flush_vector_batch(batch)
                     batch = []
                 vector_queue.task_done()
 
@@ -204,14 +206,13 @@ class CodeIndexer:
 
     def shutdown(self) -> None:
         """Stop all watchers."""
-        self._stop_event.set()
         for watcher in self._watchers.values():
             watcher.stop()
         self._watchers.clear()
 
     def index_file(self, repo_path: Path, file_path: Path) -> dict:
         """Index a single file."""
-        repo_id = self._generate_repo_id(repo_path)
+        repo_id = generate_repo_id(repo_path)
         self.db.upsert_repo(repo_id, str(repo_path), repo_path.name)
 
         if not file_path.exists() or not file_path.is_file():
@@ -220,9 +221,9 @@ class CodeIndexer:
             return {"symbols": 0, "chunks": 0}
 
         if (
-            self._should_exclude(file_path)
-            or not self._should_include(file_path)
-            or self._should_skip_file(file_path)
+            self.file_processor.should_exclude(file_path)
+            or not self.file_processor.should_include(file_path)
+            or self.file_processor.should_skip_file(file_path)
         ):
             self.db.delete_file(repo_id, str(file_path))
             self.vector_store.delete_by_file(str(file_path), repo_id)
@@ -232,15 +233,15 @@ class CodeIndexer:
         file_stats, embedding_tasks = self._index_file(repo_id, job_id, file_path)
         rebuild_repo_references(self.db, repo_id)
         vector_queue: Queue = Queue()
-        for batch in self._chunk_embedding_batches(
+        for batch in EmbeddingProcessor.chunk_embedding_batches(
             embedding_tasks, max(1, self.config.embedding_batch_size)
         ):
-            self._embed_batch(batch, vector_queue)
+            self.embedding_processor.embed_batch(batch, vector_queue)
         vector_batch: list = []
         while not vector_queue.empty():
             vector_batch.append(vector_queue.get())
         if vector_batch:
-            self._flush_vector_batch(vector_batch)
+            self.embedding_processor.flush_vector_batch(vector_batch)
         self.db.complete_index_job(job_id)
         return file_stats
 
@@ -249,7 +250,7 @@ class CodeIndexer:
     ) -> tuple[dict, list[_EmbeddingTask]]:
         """Index a single file (internal)."""
         content = file_path.read_text(encoding="utf-8", errors="ignore")
-        content_hash = hashlib.sha256(content.encode()).hexdigest()
+        content_hash = hash_file(file_path)
 
         existing_file = self.db.get_file(repo_id, str(file_path))
         if existing_file and existing_file["content_hash"] == content_hash:
@@ -293,13 +294,13 @@ class CodeIndexer:
         embedding_tasks: list[_EmbeddingTask] = []
 
         for chunk in chunks:
-            chunk_hash = self._chunk_hash(
+            chunk_key = chunk_hash(
                 repo_id, str(file_path), chunk.text, chunk.start_line, chunk.end_line
             )
             chunk_id = self.db.upsert_chunk(
                 file_id=file_id,
                 symbol_id=symbol_id_map.get(chunk.symbol_name),
-                chunk_hash=chunk_hash,
+                chunk_hash=chunk_key,
                 chunk_text=chunk.text,
                 start_line=chunk.start_line,
                 end_line=chunk.end_line,
@@ -309,7 +310,7 @@ class CodeIndexer:
                 chunk_task_id = self.db.create_chunk_task(
                     job_id=job_id,
                     file_id=file_id,
-                    chunk_hash=chunk_hash,
+                    chunk_hash=chunk_key,
                     chunk_text=chunk.text,
                     start_line=chunk.start_line,
                     end_line=chunk.end_line,
@@ -321,7 +322,7 @@ class CodeIndexer:
                     _EmbeddingTask(
                         chunk_id=chunk_id,
                         chunk_task_id=chunk_task_id,
-                        chunk_hash=chunk_hash,
+                        chunk_hash=chunk_key,
                         chunk_text=chunk.text,
                         file_path=str(file_path),
                         repo_id=repo_id,
@@ -332,58 +333,6 @@ class CodeIndexer:
                 )
 
         return {"symbols": len(symbols), "chunks": len(chunks)}, embedding_tasks
-
-    def _embed_batch(self, batch: list[_EmbeddingTask], vector_queue: Queue) -> None:
-        """Embed and persist one semantic batch."""
-        self.embedding_processor.embed_batch(batch, vector_queue)
-
-    def _flush_vector_batch(self, batch: list) -> None:
-        """Persist a batch of vectors and update chunk task state."""
-        self.embedding_processor.flush_vector_batch(batch)
-
-    @staticmethod
-    def _chunk_embedding_batches(
-        tasks: list[_EmbeddingTask], batch_size: int
-    ) -> list[list[_EmbeddingTask]]:
-        """Split semantic tasks into fixed-size batches."""
-        return EmbeddingProcessor.chunk_embedding_batches(tasks, batch_size)
-
-    def _hash_file(self, file_path: Path) -> str:
-        """Compute a content hash for a file."""
-        content = file_path.read_text(encoding="utf-8", errors="ignore")
-        return hashlib.sha256(content.encode()).hexdigest()
-
-    def _chunk_hash(
-        self,
-        repo_id: str,
-        file_path: str,
-        chunk_text: str,
-        start_line: int,
-        end_line: int,
-    ) -> str:
-        """Compute a stable hash for a semantic chunk."""
-        payload = f"{repo_id}:{file_path}:{start_line}:{end_line}:{chunk_text}"
-        return hashlib.sha256(payload.encode()).hexdigest()
-
-    def _should_skip_file(self, file_path: Path) -> bool:
-        """Skip binary, oversized, or generated files before indexing."""
-        return self.file_processor.should_skip_file(file_path)
-
-    def _get_files_to_index(self, repo_path: Path):
-        """Get all files to index from a repository."""
-        return self.file_processor.get_files_to_index(repo_path)
-
-    def _should_include(self, file_path: Path) -> bool:
-        """Check if a file matches configured include patterns."""
-        return self.file_processor.should_include(file_path)
-
-    def _should_exclude(self, file_path: Path) -> bool:
-        """Check if a file should be excluded."""
-        return self.file_processor.should_exclude(file_path)
-
-    def _generate_repo_id(self, repo_path: Path) -> str:
-        """Generate a unique ID for a repository."""
-        return hashlib.sha256(str(repo_path.resolve()).encode()).hexdigest()[:16]
 
     def search_semantic(
         self, query: str, repo_id: str = None, top_k: int = 10

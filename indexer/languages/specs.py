@@ -61,4 +61,3 @@ class LanguageSpec:
         if not query_text.strip():
             return None
         return Query(self.language(), query_text)
-

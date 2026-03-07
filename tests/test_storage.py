@@ -6,9 +6,6 @@ import sys
 import types
 from pathlib import Path
 from storage.database import MetadataStore
-from storage.repo import RepoOperations
-from storage.files import FileOperations
-from storage.symbols import SymbolOperations
 from storage.vectorstore import EmbeddingGenerator
 
 
@@ -231,7 +228,7 @@ class TestFileOperations:
         store = MetadataStore(temp_db)
         store.upsert_repo("r1", "/p", "n")
 
-        fid = store.upsert_file("r1", "f.py", "h", "python", 100)
+        store.upsert_file("r1", "f.py", "h", "python", 100)
         assert store.get_file("r1", "f.py")["content_hash"] == "h"
 
 
@@ -244,7 +241,7 @@ class TestSymbolOperations:
         store.upsert_repo("r1", "/p", "n")
         fid = store.upsert_file("r1", "f.py", "h", "python", 100)
 
-        sid = store.upsert_symbol(fid, "foo", "function", 1, 5, "foo()", "foo()")
+        store.upsert_symbol(fid, "foo", "function", 1, 5, "foo()", "foo()")
         symbols = store.get_symbols_by_file(fid)
 
         assert len(symbols) == 1

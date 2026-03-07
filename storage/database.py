@@ -2,13 +2,14 @@
 
 import json
 import sqlite3
-from pathlib import Path
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
-from storage.repo import RepoOperations
 from storage.files import FileOperations
+from storage.repo import RepoOperations
+from storage.schema import SCHEMA
 from storage.symbols import SymbolOperations
 
 
@@ -23,9 +24,6 @@ class FileRecord:
     language: str
     size: int
     indexed_at: datetime
-
-
-from storage.schema import SCHEMA
 
 
 class MetadataStore:

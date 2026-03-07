@@ -3,7 +3,9 @@
 import subprocess
 import time
 from pathlib import Path
-from threading import Thread, Event
+from threading import Event, Thread
+
+from indexer.hashing import generate_repo_id
 
 
 class FileWatcher:
@@ -81,7 +83,7 @@ class FileWatcher:
     def _handle_deletion(self, file_path: str):
         """Handle file deletion."""
         try:
-            repo_id = self.indexer._generate_repo_id(self.repo_path)
+            repo_id = generate_repo_id(self.repo_path)
             self.indexer.db.delete_file(repo_id, file_path)
             self.indexer.vector_store.delete_by_file(file_path, repo_id)
         except Exception as e:
