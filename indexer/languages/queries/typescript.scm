@@ -28,6 +28,11 @@
     name: (identifier) @name
     value: [(arrow_function) (function_expression)])) @definition.function
 
+(lexical_declaration
+  (variable_declarator
+    name: (identifier) @name
+    value: (new_expression))) @definition.class
+
 (call_expression
   function: (identifier) @name) @reference.call
 
