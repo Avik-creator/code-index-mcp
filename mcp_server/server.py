@@ -236,13 +236,9 @@ def get_dependencies(file_path: str, repo_id: str = None, ctx: Context | None = 
     resolved_repo_id = runtime_indexer.resolve_repo_id(repo_id) if repo_id else None
     if repo_id and resolved_repo_id is None:
         return {"error": f"Repository not found: {repo_id}"}
-    file_info = runtime_indexer.db.get_file(resolved_repo_id, file_path)
-    if not file_info:
+    imports = runtime_indexer.get_dependencies(file_path, resolved_repo_id)
+    if imports is None:
         return {"error": "File not found"}
-
-    symbols = runtime_indexer.db.get_symbols_by_file(file_info["id"])
-    imports = [s for s in symbols if s["symbol_type"] == "import"]
-
     return {"file": file_path, "dependencies": imports}
 
 

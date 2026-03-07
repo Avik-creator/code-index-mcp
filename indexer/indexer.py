@@ -14,6 +14,7 @@ from indexer.ast_extractor import ASTExtractor, detect_language
 from indexer.chunking import ChunkGenerator
 from indexer.watcher import FileWatcher
 from indexer.file_processor import FileProcessor
+from indexer.fallback_analysis import infer_call_graph, infer_dependencies, infer_references
 from storage.search import SearchEngine
 from storage.embedding_processor import EmbeddingProcessor
 
@@ -402,14 +403,30 @@ class CodeIndexer:
 
     def get_references(self, symbol_id: int) -> dict:
         """Get references to and from a symbol."""
-        return {
+        refs = {
             "to": self.db.get_references_to(symbol_id),
             "from": self.db.get_references_from(symbol_id),
         }
+        if refs["to"] or refs["from"]:
+            return refs
+        return infer_references(self.db, symbol_id)
 
     def get_call_graph(self, symbol_id: int, depth: int = 3) -> dict:
         """Get call graph for a symbol."""
-        return self.db.get_call_graph(symbol_id, depth)
+        graph = self.db.get_call_graph(symbol_id, depth)
+        if any(node.get("calls") or node.get("called_by") for node in graph.values()):
+            return graph
+        return infer_call_graph(self.db, symbol_id, depth)
+
+    def get_dependencies(
+        self, file_path: str, repo_id: str | None = None
+    ) -> list[dict] | None:
+        """Get import dependencies for a file with parser-independent fallback."""
+        file_info = self.db.get_file(repo_id, file_path)
+        if not file_info:
+            return None
+        symbols = self.db.get_symbols_by_file(file_info["id"])
+        return infer_dependencies(file_path, symbols)
 
     def list_repos(self) -> list[dict]:
         """List all indexed repositories."""

@@ -80,6 +80,30 @@ def helper():
     return repo_path
 
 
+@pytest.fixture
+def sample_repo_with_imports(temp_dir):
+    """Create a repository with explicit imports and function calls."""
+    repo_path = temp_dir / "repo_with_imports"
+    repo_path.mkdir()
+
+    (repo_path / "utils.py").write_text(
+        """
+def add(a, b):
+    return a + b
+"""
+    )
+    (repo_path / "main.py").write_text(
+        """
+import os
+from utils import add
+
+def caller():
+    return add(1, 2)
+"""
+    )
+    return repo_path
+
+
 class TestCodeIndexer:
     """Test CodeIndexer."""
 
@@ -240,6 +264,42 @@ class TestCodeIndexer:
         """Test indexing with queue-based worker threads."""
         stats = indexer_with_workers.index_repo(sample_repo)
         assert stats["files_indexed"] >= 2
+
+    def test_get_dependencies_falls_back_to_source_parse(
+        self, indexer, sample_repo_with_imports
+    ):
+        """Dependencies should be inferred even if import symbols are missing."""
+        indexer.index_repo(sample_repo_with_imports)
+        repo_id = indexer._generate_repo_id(sample_repo_with_imports)
+        deps = indexer.get_dependencies(str(sample_repo_with_imports / "main.py"), repo_id)
+
+        names = {dep["name"] for dep in deps}
+        assert "os" in names
+        assert "utils" in names or "add" in names
+
+    def test_get_references_falls_back_to_symbol_body(
+        self, indexer, sample_repo_with_imports
+    ):
+        """References should be inferred from symbol content when reference table is empty."""
+        indexer.index_repo(sample_repo_with_imports)
+        repo_id = indexer._generate_repo_id(sample_repo_with_imports)
+        add_symbol = indexer.find_symbol("add", repo_id=repo_id)[0]
+        refs = indexer.get_references(add_symbol["id"])
+
+        assert any(item["name"] == "caller" for item in refs["to"])
+
+    def test_get_call_graph_falls_back_to_inferred_references(
+        self, indexer, sample_repo_with_imports
+    ):
+        """Call graph should include inferred callers when explicit edges are unavailable."""
+        indexer.index_repo(sample_repo_with_imports)
+        repo_id = indexer._generate_repo_id(sample_repo_with_imports)
+        add_symbol = indexer.find_symbol("add", repo_id=repo_id)[0]
+        caller_symbol = indexer.find_symbol("caller", repo_id=repo_id)[0]
+        graph = indexer.get_call_graph(add_symbol["id"], depth=2)
+
+        assert add_symbol["id"] in graph
+        assert caller_symbol["id"] in graph[add_symbol["id"]]["called_by"]
 
     def test_index_repo_batches_embeddings(self, temp_dir, sample_repo):
         """Semantic indexing should batch chunk embeddings."""
