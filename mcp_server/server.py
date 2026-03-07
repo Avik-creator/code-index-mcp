@@ -3,6 +3,7 @@
 import logging
 import threading
 import time
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -88,6 +89,8 @@ class FIFOConcurrencyLimiter:
 
 _limiter = FIFOConcurrencyLimiter(MAX_CONCURRENT_REQUESTS, CONCURRENCY_TIMEOUT_SECONDS)
 logger = logging.getLogger(__name__)
+_index_tasks_lock = threading.Lock()
+_index_tasks: dict[str, dict[str, Any]] = {}
 
 
 def with_concurrency_limit(func):
@@ -136,14 +139,55 @@ def _get_indexer(ctx: Context | None = None) -> CodeIndexer:
 
 @mcp.tool()
 @with_concurrency_limit
-def index_repository(path: str, name: str = None, ctx: Context | None = None):
+def index_repository(
+    path: str,
+    name: str = None,
+    wait: bool = False,
+    ctx: Context | None = None,
+):
     """Index a repository for code search. Automatically watches for file changes and updates the index incrementally."""
     runtime_indexer = _get_indexer(ctx)
     path_obj = Path(path)
     if not path_obj.exists():
         return {"error": f"Path does not exist: {path}"}
-    stats = runtime_indexer.index_repo(path_obj, name)
-    return stats
+    if wait:
+        stats = runtime_indexer.index_repo(path_obj, name)
+        return {"status": "completed", "stats": stats}
+
+    task_id = uuid.uuid4().hex
+    task_name = name or path_obj.name
+    with _index_tasks_lock:
+        _index_tasks[task_id] = {
+            "task_id": task_id,
+            "status": "running",
+            "path": str(path_obj),
+            "name": task_name,
+            "started_at": time.time(),
+            "stats": None,
+            "error": None,
+        }
+
+    def _run_index_task() -> None:
+        try:
+            stats = runtime_indexer.index_repo(path_obj, task_name)
+            with _index_tasks_lock:
+                _index_tasks[task_id]["status"] = "completed"
+                _index_tasks[task_id]["stats"] = stats
+                _index_tasks[task_id]["completed_at"] = time.time()
+        except Exception as exc:  # pylint: disable=broad-except
+            with _index_tasks_lock:
+                _index_tasks[task_id]["status"] = "failed"
+                _index_tasks[task_id]["error"] = str(exc)
+                _index_tasks[task_id]["completed_at"] = time.time()
+
+    thread = threading.Thread(target=_run_index_task, daemon=True)
+    thread.start()
+    return {
+        "status": "started",
+        "task_id": task_id,
+        "path": str(path_obj),
+        "name": task_name,
+    }
 
 
 @mcp.tool()
@@ -297,6 +341,18 @@ def configure_file_watcher(
                 runtime_indexer._start_watcher(repo["repo_id"], repo_path)
 
     return get_file_watcher_status(ctx)
+
+
+@mcp.tool()
+def get_index_status(task_id: str | None = None) -> dict[str, Any]:
+    """Get indexing task status for one task or all tasks."""
+    with _index_tasks_lock:
+        if task_id is None:
+            return {"tasks": list(_index_tasks.values())}
+        task = _index_tasks.get(task_id)
+        if task is None:
+            return {"error": f"Task not found: {task_id}"}
+        return task
 
 
 if __name__ == "__main__":
