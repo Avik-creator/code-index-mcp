@@ -73,6 +73,13 @@ class Config:
                 ".*",
                 "node_modules",
                 "__pycache__",
+                ".next",
+                ".nuxt",
+                ".svelte-kit",
+                ".turbo",
+                ".wrangler",
+                ".cache",
+                "coverage",
                 "target",
                 "build",
                 "dist",
@@ -84,6 +91,12 @@ class Config:
                 ".git",
                 ".hg",
                 ".svn",
+                "package-lock.json",
+                "bun.lock",
+                "yarn.lock",
+                "pnpm-lock.yaml",
+                "poetry.lock",
+                "Cargo.lock",
             ]
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.vector_store_path.mkdir(parents=True, exist_ok=True)

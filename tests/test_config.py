@@ -37,6 +37,10 @@ class TestConfig:
         assert "node_modules" in config.excluded_patterns
         assert ".git" in config.excluded_patterns
         assert "__pycache__" in config.excluded_patterns
+        assert ".next" in config.excluded_patterns
+        assert ".wrangler" in config.excluded_patterns
+        assert "package-lock.json" in config.excluded_patterns
+        assert "bun.lock" in config.excluded_patterns
 
     def test_custom_included_patterns(self):
         """Test custom included patterns."""

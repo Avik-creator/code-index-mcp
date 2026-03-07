@@ -1,6 +1,6 @@
 # Code Indexer MCP Server
 
-A world-class MCP (Model Context Protocol) server for code indexing with **two parallel pipelines**: structural indexing (AST + symbol graph) and semantic indexing (embeddings).
+An MCP (Model Context Protocol) server for code indexing with **two parallel pipelines**: structural indexing (AST + symbol graph) and semantic indexing (embeddings).
 
 ## Architecture
 
@@ -35,6 +35,7 @@ A world-class MCP (Model Context Protocol) server for code indexing with **two p
 - **Reference Tracking**: Find all references to any symbol
 - **Call Graph Analysis**: Understand code flow
 - **Multi-language Support**: Python, JavaScript, TypeScript, Go, Rust, Java, C/C++, and more
+- **Default Ignore Rules**: Skip vendor, cache, build, VCS, and lockfile artifacts such as `node_modules`, `.git`, `.next`, `.wrangler`, `dist`, and `package-lock.json`
 
 ## Installation
 
