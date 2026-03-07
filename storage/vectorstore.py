@@ -3,6 +3,29 @@
 from pathlib import Path
 from typing import Optional
 import uuid
+import io
+import os
+from threading import Lock
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+
+
+@contextmanager
+def _silence_output():
+    """Suppress Python and native stdout/stderr for noisy third-party calls."""
+    devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    stdout_fd = os.dup(1)
+    stderr_fd = os.dup(2)
+    try:
+        os.dup2(devnull_fd, 1)
+        os.dup2(devnull_fd, 2)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            yield
+    finally:
+        os.dup2(stdout_fd, 1)
+        os.dup2(stderr_fd, 2)
+        os.close(stdout_fd)
+        os.close(stderr_fd)
+        os.close(devnull_fd)
 
 
 class VectorStore:
@@ -147,19 +170,29 @@ class VectorStore:
 class EmbeddingGenerator:
     """Generate embeddings using sentence transformers."""
 
-    def __init__(self, model_name: str = "sentence-transformers/all-MiniLM-L6-v2"):
+    def __init__(
+        self,
+        model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
+        normalize_embeddings: bool = True,
+    ):
         self.model_name = model_name
+        self.normalize_embeddings = normalize_embeddings
         self._model = None
+        self._model_lock = Lock()
 
     def _get_model(self):
         """Lazy load the model."""
         if self._model is None:
-            try:
-                from sentence_transformers import SentenceTransformer
+            with self._model_lock:
+                if self._model is None:
+                    try:
+                        from sentence_transformers import SentenceTransformer
 
-                self._model = SentenceTransformer(self.model_name)
-            except ImportError:
-                pass
+                        # Silence verbose third-party load reports (e.g. UNEXPECTED key tables).
+                        with _silence_output():
+                            self._model = SentenceTransformer(self.model_name)
+                    except ImportError:
+                        pass
         return self._model
 
     def embed(self, texts: list[str]) -> list[list[float]]:
@@ -167,8 +200,33 @@ class EmbeddingGenerator:
         model = self._get_model()
         if model is None:
             return [[0.0] * 384 for _ in texts]
-        return model.encode(texts).tolist()
+        with self._model_lock:
+            with _silence_output():
+                embeddings = model.encode(
+                    texts, normalize_embeddings=self.normalize_embeddings
+                )
+
+        return embeddings.tolist()
 
     def embed_single(self, text: str) -> list[float]:
         """Generate embedding for a single text."""
         return self.embed([text])[0]
+
+    def get_embedding_dimension(self) -> int:
+        """Return embedding vector dimension for the active model."""
+        model = self._get_model()
+        if model is None:
+            return 384
+
+        get_dim = getattr(model, "get_sentence_embedding_dimension", None)
+        if callable(get_dim):
+            dim = get_dim()
+            if isinstance(dim, int) and dim > 0:
+                return dim
+
+        config = getattr(model, "config", None)
+        hidden_size = getattr(config, "hidden_size", None)
+        if isinstance(hidden_size, int) and hidden_size > 0:
+            return hidden_size
+
+        return len(self.embed_single("dimension_probe"))

@@ -4,7 +4,8 @@ import hashlib
 from pathlib import Path
 from datetime import datetime
 from typing import Optional
-from threading import Thread, Event
+from threading import Thread, Event, Lock
+from queue import Queue, Empty
 
 from config import Config
 from storage.database import MetadataStore
@@ -20,7 +21,9 @@ class CodeIndexer:
         self.config = config
         self.db = MetadataStore(config.db_path)
         self.vector_store = VectorStore(config.vector_store_path)
-        self.embedding_generator = EmbeddingGenerator(config.embedding_model)
+        self.embedding_generator = EmbeddingGenerator(
+            config.embedding_model, config.embedding_normalize
+        )
         self.ast_extractor = ASTExtractor()
         self.chunk_generator = ChunkGenerator(config.chunk_size, config.chunk_overlap)
         self._watchers: dict[str, "_FileWatcher"] = {}
@@ -34,15 +37,49 @@ class CodeIndexer:
         self.db.upsert_repo(repo_id, str(repo_path), repo_name)
 
         stats = {"files_indexed": 0, "symbols_extracted": 0, "chunks_created": 0}
+        files_to_index = list(self._get_files_to_index(repo_path))
+        workers = max(1, self.config.indexing_workers)
 
-        for file_path in self._get_files_to_index(repo_path):
-            try:
-                file_stats = self._index_file(repo_id, file_path)
-                stats["files_indexed"] += 1
-                stats["symbols_extracted"] += file_stats["symbols"]
-                stats["chunks_created"] += file_stats["chunks"]
-            except Exception as e:
-                print(f"Error indexing {file_path}: {e}")
+        if workers == 1 or len(files_to_index) <= 1:
+            for file_path in files_to_index:
+                try:
+                    file_stats = self._index_file(repo_id, file_path)
+                    stats["files_indexed"] += 1
+                    stats["symbols_extracted"] += file_stats["symbols"]
+                    stats["chunks_created"] += file_stats["chunks"]
+                except Exception as e:
+                    print(f"Error indexing {file_path}: {e}")
+        else:
+            file_queue: Queue[Path] = Queue()
+            for file_path in files_to_index:
+                file_queue.put(file_path)
+
+            stats_lock = Lock()
+
+            def _worker():
+                while True:
+                    try:
+                        file_path = file_queue.get_nowait()
+                    except Empty:
+                        return
+
+                    try:
+                        file_stats = self._index_file(repo_id, file_path)
+                        with stats_lock:
+                            stats["files_indexed"] += 1
+                            stats["symbols_extracted"] += file_stats["symbols"]
+                            stats["chunks_created"] += file_stats["chunks"]
+                    except Exception as e:
+                        print(f"Error indexing {file_path}: {e}")
+                    finally:
+                        file_queue.task_done()
+
+            worker_count = min(workers, len(files_to_index))
+            threads = [Thread(target=_worker, daemon=True) for _ in range(worker_count)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
 
         if self.config.watch_enabled and repo_path.exists():
             self._start_watcher(repo_id, repo_path)
@@ -146,12 +183,25 @@ class CodeIndexer:
 
     def _get_files_to_index(self, repo_path: Path):
         """Get all files to index from a repository."""
-        for pattern in self.config.included_patterns:
-            yield from repo_path.rglob(pattern)
-
+        seen: set[Path] = set()
         for file_path in repo_path.rglob("*"):
-            if file_path.is_file() and not self._should_exclude(file_path):
-                yield file_path
+            if not file_path.is_file():
+                continue
+            if self._should_exclude(file_path):
+                continue
+            if not self._should_include(file_path):
+                continue
+            if file_path in seen:
+                continue
+            seen.add(file_path)
+            yield file_path
+
+    def _should_include(self, file_path: Path) -> bool:
+        """Check if a file matches configured include patterns."""
+        if not self.config.included_patterns:
+            return True
+
+        return any(file_path.match(pattern) for pattern in self.config.included_patterns)
 
     def _should_exclude(self, file_path: Path) -> bool:
         """Check if a file should be excluded."""

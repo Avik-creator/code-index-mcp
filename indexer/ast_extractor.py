@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from typing import Optional
+import re
 import tree_sitter_languages
 from tree_sitter import Language, Parser, Node
 from dataclasses import dataclass
@@ -81,7 +82,11 @@ class ASTExtractor:
             lang = self._get_language(ext)
             if lang is None:
                 return None
-            parser = Parser(Language(lang))
+            parser = Parser()
+            if hasattr(parser, "set_language"):
+                parser.set_language(lang)
+            else:
+                parser.language = lang
             self._parsers[ext] = parser
         return self._parsers.get(ext)
 
@@ -93,21 +98,23 @@ class ASTExtractor:
         parser = self._get_parser(ext)
 
         if parser is None:
-            return [], []
+            return self._extract_with_fallback(file_path, content), []
 
         try:
             tree = parser.parse(bytes(content, "utf8"))
             symbols = self._extract_symbols(tree.root_node, content)
             refs = self._extract_references(tree.root_node, content, symbols)
+            if not symbols:
+                symbols = self._extract_with_fallback(file_path, content)
             return symbols, refs
         except Exception:
-            return [], []
+            return self._extract_with_fallback(file_path, content), []
 
     def _extract_symbols(self, node: Node, content: str) -> list[ExtractedSymbol]:
         """Recursively extract symbols from AST nodes."""
         symbols = []
 
-        symbol_info = self._get_symbol_info(node)
+        symbol_info = self._get_symbol_info(node, content)
         if symbol_info:
             symbols.append(symbol_info)
 
@@ -116,23 +123,29 @@ class ASTExtractor:
 
         return symbols
 
-    def _get_symbol_info(self, node: Node) -> Optional[ExtractedSymbol]:
+    def _get_symbol_info(self, node: Node, content: str) -> Optional[ExtractedSymbol]:
         """Extract symbol information from a node."""
         node_type = node.type
 
         type_mapping = {
             "function_definition": "function",
             "class_definition": "class",
+            "class_declaration": "class",
             "method_definition": "method",
             "function_declaration": "function",
+            "generator_function_declaration": "function",
             "arrow_function": "function",
             "function_expression": "function",
             "interface_declaration": "interface",
             "struct_definition": "struct",
             "enum_definition": "enum",
+            "enum_declaration": "enum",
+            "type_alias_declaration": "type_alias",
             "module_definition": "module",
             "import_statement": "import",
             "export_statement": "export",
+            "lexical_declaration": "variable",
+            "variable_declarator": "variable",
         }
 
         symbol_type = type_mapping.get(node_type)
@@ -195,7 +208,7 @@ class ASTExtractor:
         """Extract references between symbols."""
         refs = []
 
-        if node.type in ("call", "member_expression"):
+        if node.type in ("call", "call_expression", "member_expression"):
             callee = node.child_by_field_name("function") or node.child_by_field_name(
                 "object"
             )
@@ -212,6 +225,81 @@ class ASTExtractor:
             refs.extend(self._extract_references(child, content, symbols))
 
         return refs
+
+    def _extract_with_fallback(
+        self, file_path: Path, content: str
+    ) -> list[ExtractedSymbol]:
+        """Fallback symbol extraction for environments without working parsers."""
+        language = detect_language(file_path) or "unknown"
+        lines = content.splitlines()
+
+        patterns_by_language: dict[str, list[tuple[str, str]]] = {
+            "python": [
+                ("class", r"^\s*class\s+([A-Za-z_]\w*)"),
+                ("function", r"^\s*def\s+([A-Za-z_]\w*)\s*\("),
+            ],
+            "typescript": [
+                ("class", r"^\s*(?:export\s+)?class\s+([A-Za-z_]\w*)"),
+                (
+                    "function",
+                    r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(",
+                ),
+                ("interface", r"^\s*(?:export\s+)?interface\s+([A-Za-z_]\w*)"),
+                ("type_alias", r"^\s*(?:export\s+)?type\s+([A-Za-z_]\w*)\s*="),
+                ("enum", r"^\s*(?:export\s+)?enum\s+([A-Za-z_]\w*)"),
+            ],
+            "javascript": [
+                ("class", r"^\s*(?:export\s+)?class\s+([A-Za-z_]\w*)"),
+                (
+                    "function",
+                    r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(",
+                ),
+            ],
+            "go": [
+                ("function", r"^\s*func\s+([A-Za-z_]\w*)\s*\("),
+                ("struct", r"^\s*type\s+([A-Za-z_]\w*)\s+struct\b"),
+                ("interface", r"^\s*type\s+([A-Za-z_]\w*)\s+interface\b"),
+            ],
+            "rust": [
+                ("function", r"^\s*fn\s+([A-Za-z_]\w*)\s*\("),
+                ("struct", r"^\s*struct\s+([A-Za-z_]\w*)"),
+                ("enum", r"^\s*enum\s+([A-Za-z_]\w*)"),
+                ("trait", r"^\s*trait\s+([A-Za-z_]\w*)"),
+            ],
+        }
+
+        default_patterns = [
+            ("class", r"^\s*(?:export\s+)?class\s+([A-Za-z_]\w*)"),
+            ("function", r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\("),
+        ]
+
+        patterns = patterns_by_language.get(language, default_patterns)
+        symbols: list[ExtractedSymbol] = []
+        seen: set[tuple[str, str, int]] = set()
+
+        for idx, line in enumerate(lines, start=1):
+            for symbol_type, pattern in patterns:
+                match = re.search(pattern, line)
+                if not match:
+                    continue
+                name = match.group(1)
+                key = (name, symbol_type, idx)
+                if key in seen:
+                    continue
+                seen.add(key)
+                symbols.append(
+                    ExtractedSymbol(
+                        name=name,
+                        symbol_type=symbol_type,
+                        start_line=idx,
+                        end_line=idx,
+                        signature=line.strip()[:200],
+                        full_content=line,
+                        children=[],
+                    )
+                )
+
+        return symbols
 
 
 def detect_language(file_path: Path) -> Optional[str]:

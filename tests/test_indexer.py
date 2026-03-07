@@ -27,6 +27,18 @@ def indexer(temp_dir):
 
 
 @pytest.fixture
+def indexer_with_workers(temp_dir):
+    """Create an indexer that uses worker threads."""
+    config = Config(
+        db_path=temp_dir / "test-workers.db",
+        vector_store_path=temp_dir / "vectors-workers",
+        watch_enabled=False,
+        indexing_workers=2,
+    )
+    return CodeIndexer(config)
+
+
+@pytest.fixture
 def sample_repo(temp_dir):
     """Create a sample repository structure."""
     repo_path = temp_dir / "sample_repo"
@@ -135,6 +147,23 @@ class TestCodeIndexer:
         indexer.shutdown()
 
         assert len(indexer._watchers) == 0
+
+    def test_get_files_to_index_no_duplicates_and_respects_include_patterns(
+        self, indexer, sample_repo
+    ):
+        """Test file discovery returns unique files and only included patterns."""
+        (sample_repo / "README.txt").write_text("ignore me")
+
+        files = list(indexer._get_files_to_index(sample_repo))
+        file_set = set(files)
+
+        assert len(files) == len(file_set)
+        assert all(file_path.suffix == ".py" for file_path in files)
+
+    def test_index_repo_with_workers(self, indexer_with_workers, sample_repo):
+        """Test indexing with queue-based worker threads."""
+        stats = indexer_with_workers.index_repo(sample_repo)
+        assert stats["files_indexed"] >= 2
 
 
 class TestShouldExclude:

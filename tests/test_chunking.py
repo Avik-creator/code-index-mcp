@@ -77,6 +77,17 @@ def bar():
         # With chunk_size=100, this should create multiple chunks
         assert len(chunks) >= 1
 
+    def test_chunk_by_lines_does_not_degenerate_to_line_step(self):
+        """Character overlap should not create one-line progress windows."""
+        generator = ChunkGenerator(chunk_size=1000, chunk_overlap=300)
+        lines = [("x" * 80) + "\n" for _ in range(200)]
+        code = "".join(lines)
+
+        chunks = generator.chunk_file(code, None)
+
+        # Should stay near chunk-size windows, not hundreds of sliding chunks.
+        assert len(chunks) < 60
+
 
 class TestCodeChunk:
     """Test CodeChunk dataclass."""

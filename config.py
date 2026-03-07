@@ -25,8 +25,10 @@ class Config:
 
     # Embedding model
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_normalize: bool = True
     chunk_size: int = 1000
     chunk_overlap: int = 300
+    indexing_workers: int = 1
 
     # MCP server
     mcp_server_host: str = "localhost"

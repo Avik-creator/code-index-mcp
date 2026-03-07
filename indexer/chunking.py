@@ -77,9 +77,10 @@ class ChunkGenerator:
             current_chunk.append(line)
 
             if len("\n".join(current_chunk)) >= self.chunk_size:
+                chunk_text = "\n".join(current_chunk)
                 chunks.append(
                     CodeChunk(
-                        text="\n".join(current_chunk),
+                        text=chunk_text,
                         start_line=start_line,
                         end_line=i + 1,
                         symbol_name=None,
@@ -87,7 +88,12 @@ class ChunkGenerator:
                     )
                 )
 
-                overlap_lines = current_chunk[-self.chunk_overlap :]
+                avg_chars_per_line = max(1, len(chunk_text) // max(1, len(current_chunk)))
+                overlap_line_count = max(0, self.chunk_overlap // avg_chars_per_line)
+                overlap_line_count = min(overlap_line_count, max(0, len(current_chunk) - 1))
+                overlap_lines = (
+                    current_chunk[-overlap_line_count:] if overlap_line_count > 0 else []
+                )
                 start_line = i - len(overlap_lines) + 2
                 current_chunk = overlap_lines.copy()
 
@@ -129,6 +135,8 @@ class ChunkGenerator:
 
         chars_per_line = max(1, len(text) // max(1, len(lines)))
         lines_per_chunk = max(1, self.chunk_size // chars_per_line)
+        overlap_lines = max(0, self.chunk_overlap // chars_per_line)
+        overlap_lines = min(overlap_lines, max(0, lines_per_chunk - 1))
 
         current_start = 0
         while current_start < len(lines):
@@ -151,7 +159,7 @@ class ChunkGenerator:
                 break
 
             # If overlap is larger than the produced chunk, avoid moving backwards.
-            next_start = current_end - self.chunk_overlap
+            next_start = current_end - overlap_lines
             if next_start <= current_start:
                 next_start = current_end
 

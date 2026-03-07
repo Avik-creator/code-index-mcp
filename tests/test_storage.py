@@ -2,12 +2,14 @@
 
 import pytest
 import tempfile
-import os
+import sys
+import types
 from pathlib import Path
 from storage.database import MetadataStore
 from storage.repo import RepoOperations
 from storage.files import FileOperations
 from storage.symbols import SymbolOperations
+from storage.vectorstore import EmbeddingGenerator
 
 
 @pytest.fixture
@@ -197,3 +199,45 @@ class TestSymbolOperations:
 
         assert len(symbols) == 1
         assert symbols[0]["name"] == "foo"
+
+
+class TestEmbeddingGenerator:
+    """Test embedding generator behavior."""
+
+    def test_suppresses_noisy_model_load_output(self, monkeypatch, capsys):
+        """Model load reports should not leak to user-facing output."""
+
+        class FakeSentenceTransformer:
+            def __init__(self, model_name):
+                print("BertModel LOAD REPORT")
+                print("embeddings.position_ids | UNEXPECTED")
+                self.last_encode_kwargs = {}
+
+            def encode(self, texts, **kwargs):
+                print("encoding progress...")
+                self.last_encode_kwargs = kwargs
+
+                class _Encoded:
+                    def tolist(self):
+                        return [[0.0] * 384 for _ in texts]
+
+                return _Encoded()
+
+            def get_sentence_embedding_dimension(self):
+                return 768
+
+        monkeypatch.setitem(
+            sys.modules,
+            "sentence_transformers",
+            types.SimpleNamespace(SentenceTransformer=FakeSentenceTransformer),
+        )
+
+        generator = EmbeddingGenerator("fake-model")
+        vector = generator.embed_single("hello")
+        captured = capsys.readouterr()
+
+        assert len(vector) == 384
+        assert captured.out == ""
+        assert captured.err == ""
+        assert generator._model.last_encode_kwargs["normalize_embeddings"] is True
+        assert generator.get_embedding_dimension() == 768

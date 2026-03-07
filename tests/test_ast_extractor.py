@@ -52,9 +52,9 @@ def hello_world():
         file_path = Path("test.py")
         symbols, refs = extractor.extract(file_path, code)
 
-        # May be empty if tree-sitter language not available, but shouldn't error
         assert isinstance(symbols, list)
         assert isinstance(refs, list)
+        assert any(s.name == "hello_world" for s in symbols)
 
     def test_extract_python_class(self, extractor):
         """Test extracting a Python class."""
@@ -69,8 +69,8 @@ class User:
         file_path = Path("test.py")
         symbols, refs = extractor.extract(file_path, code)
 
-        # May be empty if tree-sitter language not available
         assert isinstance(symbols, list)
+        assert any(s.name == "User" for s in symbols)
 
     def test_extract_empty_file(self, extractor):
         """Test extracting from empty file."""
@@ -86,6 +86,25 @@ class User:
 
         assert symbols == []
         assert refs == []
+
+    def test_extract_typescript_symbols(self, extractor):
+        """Test extracting TypeScript class/function symbols."""
+        code = """
+export class MyMCP {
+  run() {
+    return 1;
+  }
+}
+
+export function memorySearch(query: string) {
+  return query.length;
+}
+"""
+        symbols, refs = extractor.extract(Path("test.ts"), code)
+        names = {s.name for s in symbols}
+
+        assert "MyMCP" in names
+        assert "memorySearch" in names
 
 
 class TestExtractedSymbol:
