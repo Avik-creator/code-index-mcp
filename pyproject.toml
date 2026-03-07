@@ -40,6 +40,7 @@ dev = [
 
 [project.scripts]
 code-indexer = "main:main"
+code-index-mcp = "main:main"
 
 [build-system]
 requires = ["setuptools>=65.0"]
