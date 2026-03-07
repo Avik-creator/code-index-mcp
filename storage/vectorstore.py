@@ -202,21 +202,28 @@ class EmbeddingGenerator:
         self.model_name = model_name
         self.normalize_embeddings = normalize_embeddings
         self._model = None
+        self._model_load_failed = False
         self._model_lock = Lock()
 
     def _get_model(self):
         """Lazy load the model."""
+        if self._model_load_failed:
+            return None
         if self._model is None:
             with self._model_lock:
-                if self._model is None:
+                if self._model is None and not self._model_load_failed:
                     try:
                         from sentence_transformers import SentenceTransformer
 
                         # Silence verbose third-party load reports (e.g. UNEXPECTED key tables).
                         with _silence_output():
-                            self._model = SentenceTransformer(self.model_name)
+                            self._model = SentenceTransformer(
+                                self.model_name, local_files_only=True
+                            )
                     except ImportError:
-                        pass
+                        self._model_load_failed = True
+                    except Exception:
+                        self._model_load_failed = True
         return self._model
 
     def embed(self, texts: list[str]) -> list[list[float]]:

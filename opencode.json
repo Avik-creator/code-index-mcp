@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "code-index-mcp": {
+      "type": "local",
+      "enabled": true,
+      "command": [
+        "/Users/avikmukherjee/Desktop/AllProjects/backend/code-indexer/.venv/bin/python",
+        "/Users/avikmukherjee/Desktop/AllProjects/backend/code-indexer/main.py"
+      ]
+    }
+  }
+}

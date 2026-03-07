@@ -1,22 +1,6 @@
 """Main entry point for the Code Indexer MCP server."""
 
-import asyncio
-from config import get_config
-from mcp.server.stdio import stdio_server
-
-
-async def main():
-    """Run the MCP server."""
-    from mcp_server.server import create_server
-
-    config = get_config()
-    server = create_server(config)
-
-    async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream, write_stream, server.create_initialization_options()
-        )
-
+from mcp_server.server import mcp
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    mcp.run(transport="stdio")

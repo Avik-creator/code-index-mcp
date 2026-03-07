@@ -258,7 +258,7 @@ class TestEmbeddingGenerator:
         """Model load reports should not leak to user-facing output."""
 
         class FakeSentenceTransformer:
-            def __init__(self, model_name):
+            def __init__(self, model_name, **kwargs):
                 print("BertModel LOAD REPORT")
                 print("embeddings.position_ids | UNEXPECTED")
                 self.last_encode_kwargs = {}
@@ -291,3 +291,22 @@ class TestEmbeddingGenerator:
         assert captured.err == ""
         assert generator._model.last_encode_kwargs["normalize_embeddings"] is True
         assert generator.get_embedding_dimension() == 768
+
+    def test_falls_back_to_zero_vectors_when_model_load_fails(self, monkeypatch):
+        """Offline or broken model loads should not crash indexing."""
+
+        class FailingSentenceTransformer:
+            def __init__(self, model_name):
+                raise RuntimeError("model init failed")
+
+        monkeypatch.setitem(
+            sys.modules,
+            "sentence_transformers",
+            types.SimpleNamespace(SentenceTransformer=FailingSentenceTransformer),
+        )
+
+        generator = EmbeddingGenerator("fake-model")
+
+        vectors = generator.embed(["hello", "world"])
+
+        assert vectors == [[0.0] * 384, [0.0] * 384]
