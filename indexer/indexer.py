@@ -6,12 +6,25 @@ from datetime import datetime
 from typing import Optional
 from threading import Thread, Event, Lock
 from queue import Queue, Empty
+from dataclasses import dataclass
 
 from config import Config
 from storage.database import MetadataStore
 from storage.vectorstore import VectorStore, EmbeddingGenerator
 from indexer.ast_extractor import ASTExtractor, detect_language
 from indexer.chunking import ChunkGenerator
+
+
+@dataclass
+class _EmbeddingTask:
+    """Represents a chunk waiting for semantic indexing."""
+
+    chunk_text: str
+    file_path: str
+    repo_id: str
+    symbol_name: str | None
+    start_line: int
+    end_line: int
 
 
 class CodeIndexer:
@@ -39,14 +52,17 @@ class CodeIndexer:
         stats = {"files_indexed": 0, "symbols_extracted": 0, "chunks_created": 0}
         files_to_index = list(self._get_files_to_index(repo_path))
         workers = max(1, self.config.indexing_workers)
+        embedding_tasks: list[_EmbeddingTask] = []
+        embedding_lock = Lock()
 
         if workers == 1 or len(files_to_index) <= 1:
             for file_path in files_to_index:
                 try:
-                    file_stats = self._index_file(repo_id, file_path)
+                    file_stats, file_embedding_tasks = self._index_file(repo_id, file_path)
                     stats["files_indexed"] += 1
                     stats["symbols_extracted"] += file_stats["symbols"]
                     stats["chunks_created"] += file_stats["chunks"]
+                    embedding_tasks.extend(file_embedding_tasks)
                 except Exception as e:
                     print(f"Error indexing {file_path}: {e}")
         else:
@@ -64,11 +80,13 @@ class CodeIndexer:
                         return
 
                     try:
-                        file_stats = self._index_file(repo_id, file_path)
+                        file_stats, file_embedding_tasks = self._index_file(repo_id, file_path)
                         with stats_lock:
                             stats["files_indexed"] += 1
                             stats["symbols_extracted"] += file_stats["symbols"]
                             stats["chunks_created"] += file_stats["chunks"]
+                        with embedding_lock:
+                            embedding_tasks.extend(file_embedding_tasks)
                     except Exception as e:
                         print(f"Error indexing {file_path}: {e}")
                     finally:
@@ -80,6 +98,8 @@ class CodeIndexer:
                 thread.start()
             for thread in threads:
                 thread.join()
+
+        self._process_embedding_tasks(embedding_tasks)
 
         if self.config.watch_enabled and repo_path.exists():
             self._start_watcher(repo_id, repo_path)
@@ -111,16 +131,18 @@ class CodeIndexer:
     def index_file(self, repo_path: Path, file_path: Path) -> dict:
         """Index a single file."""
         repo_id = self._generate_repo_id(repo_path)
-        return self._index_file(repo_id, file_path)
+        file_stats, embedding_tasks = self._index_file(repo_id, file_path)
+        self._process_embedding_tasks(embedding_tasks)
+        return file_stats
 
-    def _index_file(self, repo_id: str, file_path: Path) -> dict:
+    def _index_file(self, repo_id: str, file_path: Path) -> tuple[dict, list[_EmbeddingTask]]:
         """Index a single file (internal)."""
         content = file_path.read_text(encoding="utf-8", errors="ignore")
         content_hash = hashlib.sha256(content.encode()).hexdigest()
 
         existing_file = self.db.get_file(repo_id, str(file_path))
         if existing_file and existing_file["content_hash"] == content_hash:
-            return {"symbols": 0, "chunks": 0}
+            return {"symbols": 0, "chunks": 0}, []
 
         self.db.delete_file(repo_id, str(file_path))
 
@@ -157,9 +179,10 @@ class CodeIndexer:
                     )
 
         chunks = self.chunk_generator.chunk_file(content, symbols)
+        embedding_tasks: list[_EmbeddingTask] = []
 
         for chunk in chunks:
-            chunk_id = self.db.upsert_chunk(
+            self.db.upsert_chunk(
                 file_id=file_id,
                 symbol_id=symbol_id_map.get(chunk.symbol_name),
                 chunk_text=chunk.text,
@@ -168,18 +191,80 @@ class CodeIndexer:
             )
 
             if len(chunk.text) > 10:
-                vector = self.embedding_generator.embed_single(chunk.text)
-                self.vector_store.add_chunk(
-                    chunk_text=chunk.text,
-                    file_path=str(file_path),
-                    repo_id=repo_id,
-                    symbol_name=chunk.symbol_name,
-                    start_line=chunk.start_line,
-                    end_line=chunk.end_line,
-                    vector=vector,
+                embedding_tasks.append(
+                    _EmbeddingTask(
+                        chunk_text=chunk.text,
+                        file_path=str(file_path),
+                        repo_id=repo_id,
+                        symbol_name=chunk.symbol_name,
+                        start_line=chunk.start_line,
+                        end_line=chunk.end_line,
+                    )
                 )
 
-        return {"symbols": len(symbols), "chunks": len(chunks)}
+        return {"symbols": len(symbols), "chunks": len(chunks)}, embedding_tasks
+
+    def _process_embedding_tasks(self, tasks: list[_EmbeddingTask]) -> None:
+        """Run semantic indexing in a separate batched worker stage."""
+        if not tasks:
+            return
+
+        batch_size = max(1, self.config.embedding_batch_size)
+        worker_count = max(1, self.config.embedding_workers)
+
+        if worker_count == 1:
+            for batch in self._chunk_embedding_batches(tasks, batch_size):
+                self._embed_batch(batch)
+            return
+
+        task_queue: Queue[list[_EmbeddingTask]] = Queue()
+        for batch in self._chunk_embedding_batches(tasks, batch_size):
+            task_queue.put(batch)
+
+        def _embedding_worker():
+            while True:
+                try:
+                    batch = task_queue.get_nowait()
+                except Empty:
+                    return
+                try:
+                    self._embed_batch(batch)
+                finally:
+                    task_queue.task_done()
+
+        threads = [
+            Thread(target=_embedding_worker, daemon=True)
+            for _ in range(min(worker_count, task_queue.qsize()))
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    def _embed_batch(self, batch: list[_EmbeddingTask]) -> None:
+        """Embed and persist one semantic batch."""
+        vectors = self.embedding_generator.embed([task.chunk_text for task in batch])
+        items = []
+        for task, vector in zip(batch, vectors, strict=False):
+            items.append(
+                {
+                    "chunk_text": task.chunk_text,
+                    "file_path": task.file_path,
+                    "repo_id": task.repo_id,
+                    "symbol_name": task.symbol_name,
+                    "start_line": task.start_line,
+                    "end_line": task.end_line,
+                    "vector": vector,
+                }
+            )
+        self.vector_store.add_chunks(items)
+
+    @staticmethod
+    def _chunk_embedding_batches(
+        tasks: list[_EmbeddingTask], batch_size: int
+    ) -> list[list[_EmbeddingTask]]:
+        """Split semantic tasks into fixed-size batches."""
+        return [tasks[i : i + batch_size] for i in range(0, len(tasks), batch_size)]
 
     def _get_files_to_index(self, repo_path: Path):
         """Get all files to index from a repository."""

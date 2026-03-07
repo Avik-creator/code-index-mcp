@@ -165,6 +165,40 @@ class TestCodeIndexer:
         stats = indexer_with_workers.index_repo(sample_repo)
         assert stats["files_indexed"] >= 2
 
+    def test_index_repo_batches_embeddings(self, temp_dir, sample_repo):
+        """Semantic indexing should batch chunk embeddings."""
+        config = Config(
+            db_path=temp_dir / "test-batch.db",
+            vector_store_path=temp_dir / "vectors-batch",
+            watch_enabled=False,
+            indexing_workers=2,
+        )
+        config.chunk_size = 20
+        config.chunk_overlap = 5
+        config.embedding_batch_size = 2
+        config.embedding_workers = 1
+
+        indexer = CodeIndexer(config)
+        batch_sizes = []
+        added_batches = []
+
+        def fake_embed(texts):
+            batch_sizes.append(len(texts))
+            return [[0.0] * 4 for _ in texts]
+
+        def fake_add_chunks(items):
+            added_batches.append(len(items))
+            return [f"id-{i}" for i, _ in enumerate(items)]
+
+        indexer.embedding_generator.embed = fake_embed
+        indexer.vector_store.add_chunks = fake_add_chunks
+
+        stats = indexer.index_repo(sample_repo)
+
+        assert stats["chunks_created"] > 2
+        assert any(size > 1 for size in batch_sizes)
+        assert any(size > 1 for size in added_batches)
+
 
 class TestShouldExclude:
     """Test file exclusion logic."""

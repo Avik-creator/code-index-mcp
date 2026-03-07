@@ -15,6 +15,8 @@ class TestConfig:
         assert config.project_root == Path(__file__).parent.parent
         assert config.embedding_model == "sentence-transformers/all-MiniLM-L6-v2"
         assert config.embedding_normalize is True
+        assert config.embedding_batch_size == 32
+        assert config.embedding_workers == 1
         assert config.chunk_size == 1000
         assert config.chunk_overlap == 300
         assert config.indexing_workers == 1

@@ -26,6 +26,8 @@ class Config:
     # Embedding model
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_normalize: bool = True
+    embedding_batch_size: int = 32
+    embedding_workers: int = 1
     chunk_size: int = 1000
     chunk_overlap: int = 300
     indexing_workers: int = 1

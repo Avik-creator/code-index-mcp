@@ -94,6 +94,30 @@ class VectorStore:
         )
         return chunk_id
 
+    def add_chunks(self, items: list[dict]) -> list[str]:
+        """Add multiple chunks with embeddings to the store in one call."""
+        collection = self._get_collection()
+        if collection is None or not items:
+            return []
+
+        chunk_ids = [str(uuid.uuid4()) for _ in items]
+        collection.add(
+            ids=chunk_ids,
+            embeddings=[item["vector"] for item in items],
+            metadatas=[
+                {
+                    "file_path": item["file_path"],
+                    "repo_id": item["repo_id"],
+                    "symbol_name": item["symbol_name"] or "",
+                    "start_line": item["start_line"],
+                    "end_line": item["end_line"],
+                }
+                for item in items
+            ],
+            documents=[item["chunk_text"] for item in items],
+        )
+        return chunk_ids
+
     def search(
         self, query_vector: list[float], repo_id: str = None, top_k: int = 10
     ) -> list[dict]:
