@@ -1,35 +1,13 @@
-"""AST extraction for code symbols using Tree-sitter."""
+"""AST extraction for code symbols using explicit Tree-sitter grammars."""
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
-import re
-import tree_sitter_languages
-from tree_sitter import Language, Parser, Node
-from dataclasses import dataclass
 
+from tree_sitter import Parser, QueryCursor
 
-LANGUAGE_MAP = {
-    ".py": "python",
-    ".js": "javascript",
-    ".ts": "typescript",
-    ".jsx": "javascript",
-    ".tsx": "typescript",
-    ".go": "go",
-    ".rs": "rust",
-    ".java": "java",
-    ".c": "c",
-    ".cpp": "cpp",
-    ".h": "c",
-    ".hpp": "cpp",
-    ".cs": "csharp",
-    ".rb": "ruby",
-    ".php": "php",
-    ".swift": "swift",
-    ".kt": "kotlin",
-    ".scala": "scala",
-    ".vue": "vue",
-    ".svelte": "svelte",
-}
+from indexer.languages.registry import EXTENSION_TO_SPEC, get_language_spec
+from indexer.languages.specs import LanguageSpec
 
 
 @dataclass
@@ -59,34 +37,20 @@ class ASTExtractor:
 
     def __init__(self):
         self._parsers: dict[str, Parser] = {}
-        self._languages: dict[str, Language] = {}
 
-    def _get_language(self, ext: str) -> Optional[Language]:
-        """Get Tree-sitter language for extension."""
-        lang_name = LANGUAGE_MAP.get(ext)
-        if lang_name is None:
-            return None
-
-        if lang_name not in self._languages:
-            try:
-                self._languages[lang_name] = tree_sitter_languages.get_language(
-                    lang_name
-                )
-            except Exception:
-                return None
-        return self._languages.get(lang_name)
+    def _get_spec(self, ext: str) -> Optional[LanguageSpec]:
+        """Get the language spec for a file extension."""
+        return get_language_spec(ext)
 
     def _get_parser(self, ext: str) -> Optional[Parser]:
         """Get a parser for the extension."""
+        spec = self._get_spec(ext)
+        if spec is None or not spec.is_available():
+            return None
+
         if ext not in self._parsers:
-            lang = self._get_language(ext)
-            if lang is None:
-                return None
             parser = Parser()
-            if hasattr(parser, "set_language"):
-                parser.set_language(lang)
-            else:
-                parser.language = lang
+            parser.language = spec.language()
             self._parsers[ext] = parser
         return self._parsers.get(ext)
 
@@ -94,214 +58,103 @@ class ASTExtractor:
         self, file_path: Path, content: str
     ) -> tuple[list[ExtractedSymbol], list[SymbolReference]]:
         """Extract symbols and references from file content."""
-        ext = file_path.suffix.lower()
-        parser = self._get_parser(ext)
+        spec = self._get_spec(file_path.suffix.lower())
+        parser = self._get_parser(file_path.suffix.lower())
 
-        if parser is None:
-            return self._extract_with_fallback(file_path, content), []
+        if spec is None or parser is None:
+            return [], []
 
-        try:
-            tree = parser.parse(bytes(content, "utf8"))
-            symbols = self._extract_symbols(tree.root_node, content)
-            refs = self._extract_references(tree.root_node, content, symbols)
-            if not symbols:
-                symbols = self._extract_with_fallback(file_path, content)
-            return symbols, refs
-        except Exception:
-            return self._extract_with_fallback(file_path, content), []
+        query = spec.query()
+        if query is None:
+            return [], []
 
-    def _extract_symbols(self, node: Node, content: str) -> list[ExtractedSymbol]:
-        """Recursively extract symbols from AST nodes."""
-        symbols = []
+        tree = parser.parse(content.encode("utf-8"))
+        cursor = QueryCursor(query)
 
-        symbol_info = self._get_symbol_info(node, content)
-        if symbol_info:
-            symbols.append(symbol_info)
+        symbols: list[ExtractedSymbol] = []
+        refs: list[SymbolReference] = []
+        seen_symbols: set[tuple[str, str, int, int]] = set()
+        seen_refs: set[tuple[str, str]] = set()
 
-        for child in node.children:
-            symbols.extend(self._extract_symbols(child, content))
+        for _, captures in cursor.matches(tree.root_node):
+            name_node = self._first_capture(captures, "name")
+            if name_node is None:
+                continue
 
-        return symbols
+            name = self._node_text(name_node, content).strip().strip("\"'")
+            if not name:
+                continue
 
-    def _get_symbol_info(self, node: Node, content: str) -> Optional[ExtractedSymbol]:
-        """Extract symbol information from a node."""
-        node_type = node.type
+            definition_capture = self._find_capture(captures, "definition.")
+            if definition_capture:
+                capture_name, nodes = definition_capture
+                symbol_node = nodes[0]
+                symbol_type = capture_name.split(".", 1)[1]
+                key = (
+                    name,
+                    symbol_type,
+                    symbol_node.start_point.row + 1,
+                    symbol_node.end_point.row + 1,
+                )
+                if key not in seen_symbols:
+                    seen_symbols.add(key)
+                    full_content = self._node_text(symbol_node, content)
+                    symbols.append(
+                        ExtractedSymbol(
+                            name=name,
+                            symbol_type=symbol_type,
+                            start_line=symbol_node.start_point.row + 1,
+                            end_line=symbol_node.end_point.row + 1,
+                            signature=full_content.splitlines()[0][:200]
+                            if full_content
+                            else "",
+                            full_content=full_content,
+                            children=[],
+                        )
+                    )
 
-        type_mapping = {
-            "function_definition": "function",
-            "class_definition": "class",
-            "class_declaration": "class",
-            "method_definition": "method",
-            "function_declaration": "function",
-            "generator_function_declaration": "function",
-            "arrow_function": "function",
-            "function_expression": "function",
-            "interface_declaration": "interface",
-            "struct_definition": "struct",
-            "enum_definition": "enum",
-            "enum_declaration": "enum",
-            "type_alias_declaration": "type_alias",
-            "module_definition": "module",
-            "import_statement": "import",
-            "export_statement": "export",
-            "lexical_declaration": "variable",
-            "variable_declarator": "variable",
-        }
+            reference_capture = self._find_capture(captures, "reference.")
+            if reference_capture:
+                capture_name, _ = reference_capture
+                ref_type = capture_name.split(".", 1)[1]
+                ref_key = (name, ref_type)
+                if ref_key not in seen_refs:
+                    seen_refs.add(ref_key)
+                    refs.append(
+                        SymbolReference(
+                            from_name="",
+                            to_name=name,
+                            reference_type=ref_type,
+                        )
+                    )
 
-        symbol_type = type_mapping.get(node_type)
-        if symbol_type is None:
-            return None
+        return symbols, refs
 
-        name = self._get_node_name(node)
-        if not name:
-            return None
+    def available_languages(self) -> dict[str, bool]:
+        """Return availability for registered languages."""
+        return {spec.name: spec.is_available() for spec in set(EXTENSION_TO_SPEC.values())}
 
-        start_line = node.start_point.row + 1
-        end_line = node.end_point.row + 1
+    @staticmethod
+    def _first_capture(captures: dict[str, list], capture_name: str):
+        """Get the first node for a capture."""
+        nodes = captures.get(capture_name)
+        return nodes[0] if nodes else None
 
-        signature = self._get_signature(node, content)
-        full_content = self._get_node_text(node, content)
-
-        return ExtractedSymbol(
-            name=name,
-            symbol_type=symbol_type,
-            start_line=start_line,
-            end_line=end_line,
-            signature=signature,
-            full_content=full_content,
-            children=[],
-        )
-
-    def _get_node_name(self, node: Node) -> Optional[str]:
-        """Get the name of a symbol node."""
-        name_field = node.child_by_field_name("name")
-        if name_field:
-            return name_field.text.decode("utf8")
-
-        for child in node.children:
-            if child.type in ("identifier", "property_identifier", "string"):
-                return child.text.decode("utf8")
+    @staticmethod
+    def _find_capture(captures: dict[str, list], prefix: str):
+        """Find the first capture matching a given prefix."""
+        for capture_name, nodes in captures.items():
+            if capture_name.startswith(prefix) and nodes:
+                return capture_name, nodes
         return None
 
-    def _get_signature(self, node: Node, content: str) -> str:
-        """Get the signature of a function/method."""
-        if node.type in (
-            "function_definition",
-            "method_definition",
-            "function_declaration",
-        ):
-            params = node.child_by_field_name("parameters")
-            if params:
-                return self._get_node_text(node, content).split("{")[0].strip()
-        return self._get_node_text(node, content).split("\n")[0][:200]
-
-    def _get_node_text(self, node: Node, content: str) -> str:
-        """Get text content of a node."""
-        lines = content.split("\n")
-        if node.start_point.row >= len(lines) or node.end_point.row >= len(lines):
-            return ""
-        return "\n".join(lines[node.start_point.row : node.end_point.row + 1])
-
-    def _extract_references(
-        self, node: Node, content: str, symbols: list[ExtractedSymbol]
-    ) -> list[SymbolReference]:
-        """Extract references between symbols."""
-        refs = []
-
-        if node.type in ("call", "call_expression", "member_expression"):
-            callee = node.child_by_field_name("function") or node.child_by_field_name(
-                "object"
-            )
-            if callee:
-                refs.append(
-                    SymbolReference(
-                        from_name="",
-                        to_name=callee.text.decode("utf8"),
-                        reference_type="call",
-                    )
-                )
-
-        for child in node.children:
-            refs.extend(self._extract_references(child, content, symbols))
-
-        return refs
-
-    def _extract_with_fallback(
-        self, file_path: Path, content: str
-    ) -> list[ExtractedSymbol]:
-        """Fallback symbol extraction for environments without working parsers."""
-        language = detect_language(file_path) or "unknown"
-        lines = content.splitlines()
-
-        patterns_by_language: dict[str, list[tuple[str, str]]] = {
-            "python": [
-                ("class", r"^\s*class\s+([A-Za-z_]\w*)"),
-                ("function", r"^\s*def\s+([A-Za-z_]\w*)\s*\("),
-            ],
-            "typescript": [
-                ("class", r"^\s*(?:export\s+)?class\s+([A-Za-z_]\w*)"),
-                (
-                    "function",
-                    r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(",
-                ),
-                ("interface", r"^\s*(?:export\s+)?interface\s+([A-Za-z_]\w*)"),
-                ("type_alias", r"^\s*(?:export\s+)?type\s+([A-Za-z_]\w*)\s*="),
-                ("enum", r"^\s*(?:export\s+)?enum\s+([A-Za-z_]\w*)"),
-            ],
-            "javascript": [
-                ("class", r"^\s*(?:export\s+)?class\s+([A-Za-z_]\w*)"),
-                (
-                    "function",
-                    r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(",
-                ),
-            ],
-            "go": [
-                ("function", r"^\s*func\s+([A-Za-z_]\w*)\s*\("),
-                ("struct", r"^\s*type\s+([A-Za-z_]\w*)\s+struct\b"),
-                ("interface", r"^\s*type\s+([A-Za-z_]\w*)\s+interface\b"),
-            ],
-            "rust": [
-                ("function", r"^\s*fn\s+([A-Za-z_]\w*)\s*\("),
-                ("struct", r"^\s*struct\s+([A-Za-z_]\w*)"),
-                ("enum", r"^\s*enum\s+([A-Za-z_]\w*)"),
-                ("trait", r"^\s*trait\s+([A-Za-z_]\w*)"),
-            ],
-        }
-
-        default_patterns = [
-            ("class", r"^\s*(?:export\s+)?class\s+([A-Za-z_]\w*)"),
-            ("function", r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\("),
-        ]
-
-        patterns = patterns_by_language.get(language, default_patterns)
-        symbols: list[ExtractedSymbol] = []
-        seen: set[tuple[str, str, int]] = set()
-
-        for idx, line in enumerate(lines, start=1):
-            for symbol_type, pattern in patterns:
-                match = re.search(pattern, line)
-                if not match:
-                    continue
-                name = match.group(1)
-                key = (name, symbol_type, idx)
-                if key in seen:
-                    continue
-                seen.add(key)
-                symbols.append(
-                    ExtractedSymbol(
-                        name=name,
-                        symbol_type=symbol_type,
-                        start_line=idx,
-                        end_line=idx,
-                        signature=line.strip()[:200],
-                        full_content=line,
-                        children=[],
-                    )
-                )
-
-        return symbols
+    @staticmethod
+    def _node_text(node, content: str) -> str:
+        """Extract node text from the original content."""
+        return content[node.start_byte : node.end_byte]
 
 
 def detect_language(file_path: Path) -> Optional[str]:
     """Detect language from file extension."""
-    return LANGUAGE_MAP.get(file_path.suffix.lower())
+    spec = get_language_spec(file_path.suffix.lower())
+    return spec.name if spec else None
