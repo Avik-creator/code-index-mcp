@@ -28,9 +28,15 @@ class Config:
     embedding_normalize: bool = True
     embedding_batch_size: int = 32
     embedding_workers: int = 1
+    file_queue_size: int = 256
+    embedding_queue_size: int = 512
+    vector_write_batch_size: int = 64
     chunk_size: int = 1000
     chunk_overlap: int = 300
     indexing_workers: int = 1
+    max_file_size_bytes: int = 1_000_000
+    skip_binary_files: bool = True
+    skip_generated_files: bool = True
 
     # MCP server
     mcp_server_host: str = "localhost"

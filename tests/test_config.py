@@ -17,9 +17,15 @@ class TestConfig:
         assert config.embedding_normalize is True
         assert config.embedding_batch_size == 32
         assert config.embedding_workers == 1
+        assert config.file_queue_size == 256
+        assert config.embedding_queue_size == 512
+        assert config.vector_write_batch_size == 64
         assert config.chunk_size == 1000
         assert config.chunk_overlap == 300
         assert config.indexing_workers == 1
+        assert config.max_file_size_bytes == 1_000_000
+        assert config.skip_binary_files is True
+        assert config.skip_generated_files is True
         assert config.watch_enabled is True
         assert config.watch_debounce_ms == 500
 

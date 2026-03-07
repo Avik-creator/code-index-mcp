@@ -199,6 +199,49 @@ class TestCodeIndexer:
         assert any(size > 1 for size in batch_sizes)
         assert any(size > 1 for size in added_batches)
 
+    def test_index_repo_persists_job_state_and_reuses_embedding_cache(
+        self, temp_dir, sample_repo
+    ):
+        """Re-index should reuse chunk embeddings from persistent cache."""
+        config = Config(
+            db_path=temp_dir / "test-jobs.db",
+            vector_store_path=temp_dir / "vectors-jobs",
+            watch_enabled=False,
+            indexing_workers=2,
+        )
+        config.embedding_batch_size = 8
+        config.embedding_workers = 1
+
+        indexer = CodeIndexer(config)
+        embed_calls = []
+
+        def fake_embed(texts):
+            embed_calls.append(list(texts))
+            return [[0.0] * 4 for _ in texts]
+
+        indexer.embedding_generator.embed = fake_embed
+        indexer.vector_store.add_chunks = (
+            lambda items: [f"id-{i}" for i, _ in enumerate(items)]
+        )
+
+        first_stats = indexer.index_repo(sample_repo)
+        second_stats = indexer.index_repo(sample_repo)
+
+        jobs = indexer.db.list_index_jobs(indexer._generate_repo_id(sample_repo))
+        all_chunk_tasks = []
+        for job in jobs:
+            all_chunk_tasks.extend(indexer.db.get_chunk_tasks(job["id"]))
+
+        assert first_stats["chunks_created"] >= 1
+        assert second_stats["chunks_created"] >= 0
+        assert len(embed_calls) >= 1
+        assert jobs[0]["status"] == "completed"
+        assert any(task["status"] == "done" for task in all_chunk_tasks)
+
+        embed_call_count_after_first_two_runs = len(embed_calls)
+        indexer.index_repo(sample_repo)
+        assert len(embed_calls) == embed_call_count_after_first_two_runs
+
 
 class TestShouldExclude:
     """Test file exclusion logic."""

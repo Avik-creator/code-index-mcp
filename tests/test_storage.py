@@ -160,6 +160,56 @@ class TestMetadataStore:
         repo = metadata_store.get_repo("repo1")
         assert repo is None
 
+    def test_index_job_and_task_lifecycle(self, metadata_store):
+        """Test persistent job, file-task, and chunk-task state."""
+        metadata_store.upsert_repo("repo1", "/path", "test")
+        job_id = metadata_store.create_index_job("repo1")
+        file_task_id = metadata_store.create_file_task(
+            job_id, "repo1", "src/main.py", "hash1", "python"
+        )
+        metadata_store.update_file_task_status(file_task_id, "processing")
+        metadata_store.update_file_task_status(file_task_id, "done")
+
+        chunk_task_id = metadata_store.create_chunk_task(
+            job_id=job_id,
+            file_id=1,
+            chunk_hash="chunk-hash",
+            chunk_text="def hello(): pass",
+            start_line=1,
+            end_line=1,
+            symbol_id=None,
+            embedding_model="test-model",
+        )
+        metadata_store.update_chunk_task_status(chunk_task_id, "vector_pending")
+        metadata_store.update_chunk_task_status(
+            chunk_task_id, "done", embedding_id="emb-1"
+        )
+        metadata_store.complete_index_job(job_id)
+
+        jobs = metadata_store.list_index_jobs("repo1")
+        file_tasks = metadata_store.get_file_tasks(job_id)
+        chunk_tasks = metadata_store.get_chunk_tasks(job_id)
+
+        assert jobs[0]["status"] == "completed"
+        assert file_tasks[0]["status"] == "done"
+        assert chunk_tasks[0]["status"] == "done"
+        assert chunk_tasks[0]["embedding_id"] == "emb-1"
+
+    def test_embedding_cache_round_trip(self, metadata_store):
+        """Test chunk-hash embedding cache reuse."""
+        metadata_store.put_embedding_cache(
+            chunk_hash="chunk-hash",
+            embedding_model="test-model",
+            vector=[0.1, 0.2, 0.3],
+        )
+
+        cached = metadata_store.get_embedding_cache("chunk-hash", "test-model")
+
+        assert cached is not None
+        assert cached["chunk_hash"] == "chunk-hash"
+        assert cached["embedding_model"] == "test-model"
+        assert cached["vector"] == [0.1, 0.2, 0.3]
+
 
 class TestRepoOperations:
     """Test RepoOperations."""

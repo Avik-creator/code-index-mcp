@@ -170,6 +170,7 @@ class SymbolOperations:
         self,
         file_id: int,
         symbol_id: Optional[int],
+        chunk_hash: Optional[str],
         chunk_text: str,
         start_line: int,
         end_line: int,
@@ -179,10 +180,18 @@ class SymbolOperations:
         with self._get_connection() as conn:
             cursor = conn.execute(
                 """
-                INSERT INTO chunks (file_id, symbol_id, chunk_text, start_line, end_line, embedding_id)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO chunks (file_id, symbol_id, chunk_hash, chunk_text, start_line, end_line, embedding_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-                (file_id, symbol_id, chunk_text, start_line, end_line, embedding_id),
+                (
+                    file_id,
+                    symbol_id,
+                    chunk_hash,
+                    chunk_text,
+                    start_line,
+                    end_line,
+                    embedding_id,
+                ),
             )
             return cursor.lastrowid
 
@@ -194,3 +203,11 @@ class SymbolOperations:
                 "SELECT * FROM chunks WHERE file_id = ? ORDER BY start_line", (file_id,)
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def update_chunk_embedding_id(self, chunk_id: int, embedding_id: str) -> None:
+        """Update the stored embedding id for a chunk."""
+        with self._get_connection() as conn:
+            conn.execute(
+                "UPDATE chunks SET embedding_id = ? WHERE id = ?",
+                (embedding_id, chunk_id),
+            )
