@@ -1,6 +1,8 @@
 """Tests for selected MCP tool functions."""
 
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from config import Config
@@ -8,27 +10,48 @@ from indexer.indexer import CodeIndexer
 import mcp_server.server as server_module
 
 
+@contextmanager
+def _build_indexed_repo(
+    source: dict[str, str], repo_name: str
+) -> Iterator[tuple[tempfile.TemporaryDirectory, Path]]:
+    """Create and index a temporary repo for MCP tool tests."""
+    tmpdir = tempfile.TemporaryDirectory()
+    root = Path(tmpdir.name)
+    repo = root / "repo"
+    repo.mkdir()
+    for rel_path, content in source.items():
+        target = repo / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+
+    config = Config(
+        db_path=root / "meta.db",
+        vector_store_path=root / "vectors",
+        watch_enabled=False,
+    )
+    indexer = CodeIndexer(config)
+    indexer.index_repo(repo, repo_name)
+    server_module.indexer = indexer
+    try:
+        yield tmpdir, repo
+    finally:
+        tmpdir.cleanup()
+
+
 def test_get_file_summary_returns_counts_and_dependencies():
     """get_file_summary should include symbol/chunk/dependency counts."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        root = Path(tmpdir)
-        repo = root / "repo"
-        repo.mkdir()
+    with _build_indexed_repo(
+        {
+            "main.py": (
+                "import os\nfrom pathlib import Path\n\n"
+                "def run():\n"
+                "    return Path(os.getcwd())\n"
+            )
+        },
+        "tool-summary-repo",
+    ) as state:
+        _tmpdir, repo = state
         target = repo / "main.py"
-        target.write_text(
-            "import os\nfrom pathlib import Path\n\n"
-            "def run():\n"
-            "    return Path(os.getcwd())\n"
-        )
-
-        config = Config(
-            db_path=root / "meta.db",
-            vector_store_path=root / "vectors",
-            watch_enabled=False,
-        )
-        indexer = CodeIndexer(config)
-        indexer.index_repo(repo, "tool-summary-repo")
-        server_module.indexer = indexer
 
         result = server_module.get_file_summary(
             str(target), repo_id="tool-summary-repo", ctx=None
@@ -44,22 +67,58 @@ def test_get_file_summary_returns_counts_and_dependencies():
 
 def test_get_file_summary_returns_error_when_file_missing():
     """get_file_summary should fail cleanly for unknown files."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        root = Path(tmpdir)
-        repo = root / "repo"
-        repo.mkdir()
-        (repo / "main.py").write_text("def run():\n    return 1\n")
-
-        config = Config(
-            db_path=root / "meta.db",
-            vector_store_path=root / "vectors",
-            watch_enabled=False,
-        )
-        indexer = CodeIndexer(config)
-        indexer.index_repo(repo, "tool-summary-repo")
-        server_module.indexer = indexer
+    with _build_indexed_repo(
+        {"main.py": "def run():\n    return 1\n"},
+        "tool-summary-repo",
+    ) as state:
+        _tmpdir, repo = state
 
         result = server_module.get_file_summary(
             str(repo / "missing.py"), repo_id="tool-summary-repo", ctx=None
         )
         assert result == {"error": "File not found"}
+
+
+def test_get_symbol_body_returns_symbol_code_and_docstring():
+    """get_symbol_body should return indexed symbol code."""
+    with _build_indexed_repo(
+        {
+            "main.py": (
+                "def run():\n"
+                '    """Execute the main flow."""\n'
+                "    value = 1\n"
+                "    return value\n"
+            )
+        },
+        "tool-body-repo",
+    ) as state:
+        _tmpdir, repo = state
+
+        result = server_module.get_symbol_body(
+            str(repo / "main.py"),
+            "run",
+            repo_id="tool-body-repo",
+            ctx=None,
+        )
+
+        assert result["status"] == "success"
+        assert "return value" in result["code"]
+        assert result["docstring"] == "Execute the main flow."
+
+
+def test_get_symbol_body_returns_error_when_symbol_missing():
+    """get_symbol_body should fail cleanly for unknown symbols."""
+    with _build_indexed_repo(
+        {"main.py": "def run():\n    return 1\n"},
+        "tool-body-repo",
+    ) as state:
+        _tmpdir, repo = state
+
+        result = server_module.get_symbol_body(
+            str(repo / "main.py"),
+            "missing_symbol",
+            repo_id="tool-body-repo",
+            ctx=None,
+        )
+
+        assert result == {"error": "Symbol not found: missing_symbol"}
