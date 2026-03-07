@@ -1,41 +1,31 @@
 # Code Indexer MCP Server
 
-An MCP (Model Context Protocol) server for code indexing with **two parallel pipelines**: structural indexing (AST + symbol graph) and semantic indexing (embeddings).
+MCP server for indexing and searching code with two pipelines:
+- Structural pipeline: AST -> symbols/references/call graph
+- Semantic pipeline: chunks -> embeddings -> vector search
 
 ## Architecture
 
 ```
-                Git Repository
-                       │
-                       ▼
-              File Loader + Filter
-                       │
-              ┌────────┴────────┐
-              ▼                 ▼
-        AST Pipeline       Semantic Pipeline
-        (structure)        (meaning)
-              │                 │
-              ▼                 ▼
-        Symbol Graph        Embeddings
-              │                 │
-              └──────────┬──────┘
-                         ▼
-                  Query Engine
-                         │
-                         ▼
-                   MCP Server
+Git Repository
+  -> File Discovery + Filters
+  -> AST Pipeline (structure) -> Symbol Graph (SQLite)
+  -> Semantic Pipeline (meaning) -> Embeddings (Chroma)
+  -> Query Engine
+  -> MCP Server
 ```
 
-## Features
+## Key Behavior
 
-- **Dual Pipeline Indexing**: AST-based structural indexing + semantic embeddings
-- **Symbol Graph**: Track function calls, imports, inheritance
-- **Incremental Updates**: File watching via Git for real-time updates
-- **Semantic Search**: Natural language code search using embeddings
-- **Reference Tracking**: Find all references to any symbol
-- **Call Graph Analysis**: Understand code flow
-- **Multi-language Support**: Python, JavaScript, TypeScript, Go, Rust, Java, C/C++, and more
-- **Default Ignore Rules**: Skip vendor, cache, build, VCS, and lockfile artifacts such as `node_modules`, `.git`, `.next`, `.wrangler`, `dist`, and `package-lock.json`
+- Hybrid search:
+  - semantic search first
+  - fallback to CLI text search (`rg` -> `ug` -> `grep`)
+  - fallback to SQLite chunk keyword search
+- Repository identifier support:
+  - tools accept both hashed `repo_id` and repository `name`
+- Watcher controls:
+  - runtime status/config via MCP tools
+- Default ignore rules skip generated/vendor/build/cache artifacts (`node_modules`, `.git`, `.next`, lockfiles, etc.)
 
 ## Installation
 
@@ -43,181 +33,62 @@ An MCP (Model Context Protocol) server for code indexing with **two parallel pip
 pip install -e .
 ```
 
-## Configuration
+## MCP Config (Recommended)
 
-The server can be configured via environment variables or `config.py`:
+Use the command name `code-index-mcp`.
 
-| Variable | Default | Description |
-||
-| `EM----------|---------|-------------BEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Embedding model |
-| `CHUNK_SIZE` | `1000` | Chunk size for embeddings |
-| `CHUNK_OVERLAP` | `300` | Overlap between chunks |
-
-## Available Tools
-
-### `index_repository`
-Index a repository for code search.
-
-```json
-{
-  "path": "/path/to/repo",
-  "name": "my-repo",
-  "watch": true
-}
-```
-
-### `search_code`
-Semantic search across indexed code.
-
-```json
-{
-  "query": "how does authentication work",
-  "repo_id": "optional-repo-id",
-  "top_k": 10
-}
-```
-
-### `find_symbol`
-Find a symbol by name.
-
-```json
-{
-  "name": "createUser",
-  "repo_id": "optional-repo-id"
-}
-```
-
-### `find_references`
-Find all references to a symbol.
-
-```json
-{
-  "symbol_id": 123
-}
-```
-
-### `get_call_graph`
-Get call graph for a function.
-
-```json
-{
-  "symbol_id": 123,
-  "depth": 3
-}
-```
-
-### `get_dependencies`
-Get file dependencies.
-
-```json
-{
-  "file_path": "src/auth/login.ts",
-  "repo_id": "repo-id"
-}
-```
-
-### `list_repositories`
-List all indexed repositories.
-
-### `delete_repository`
-Delete a repository and its index.
-
-```json
-{
-  "repo_id": "repo-id"
-}
-```
-
-### `get_file_context`
-Get detailed file context including symbols and chunks.
-
-```json
-{
-  "file_path": "src/auth/login.ts",
-  "repo_id": "repo-id"
-}
-```
-
-### `start_watching`
-Start file watching for incremental indexing.
-
-```json
-{
-  "repo_id": "repo-id"
-}
-```
-
-### `stop_watching`
-Stop file watching.
-
-```json
-{
-  "repo_id": "repo-id"
-}
-```
-
-## Usage with Claude Desktop
-
-Add to your `claude_desktop_config.json`:
+Published/installed package:
 
 ```json
 {
   "mcpServers": {
-    "code-indexer": {
-      "command": "python",
-      "args": ["/path/to/code-indexer/main.py"]
+    "code-index": {
+      "command": "uvx",
+      "args": ["code-index-mcp"]
     }
   }
 }
 ```
 
-## Usage with Claude Code
+Local repo (without publishing):
 
-```bash
-claude mcp add --scope user --transport stdio code-indexer python /path/to/code-indexer/main.py
+```json
+{
+  "mcpServers": {
+    "code-index": {
+      "command": "uvx",
+      "args": ["--from", "/absolute/path/to/code-indexer", "code-index-mcp"]
+    }
+  }
+}
 ```
+
+## Available Tools
+
+- `index_repository(path, name?)`
+- `search_code(query, repo_id?, top_k?)`
+- `find_symbol(name, repo_id?)`
+- `find_references(symbol_id)`
+- `get_call_graph(symbol_id, depth?)`
+- `get_dependencies(file_path, repo_id?)`
+- `get_file_context(file_path, repo_id?)`
+- `list_repositories()`
+- `delete_repository(repo_id)`
+- `get_file_watcher_status()`
+- `configure_file_watcher(enabled?, debounce_ms?)`
+
+## Usage Notes
+
+- For `repo_id`, you can pass:
+  - actual hash ID (for example `3c434d2a8c50801a`)
+  - repository name (for example `mcp-memory-cloudflare`)
+- For text-heavy queries where semantic search misses, `search_code` now returns grep-style fallback matches.
 
 ## Development
 
-Install dev dependencies:
-
 ```bash
 pip install -e ".[dev]"
-```
-
-Run tests:
-
-```bash
 pytest
-```
-
-## Performance
-
-| Repo Size | Initial Index |
-|-----------|---------------|
-| 10k files | ~30 sec |
-| 50k files | ~2 min |
-| 100k files | ~4 min |
-
-Incremental update: <1 sec per file
-
-## Project Structure
-
-```
-code-indexer/
-├── config.py              # Configuration
-├── main.py                # Entry point
-├── storage/
-│   ├── database.py        # SQLite metadata storage
-│   └── vectorstore.py     # LanceDB vector storage
-├── indexer/
-│   ├── indexer.py         # Main indexer
-│   ├── ast_extractor.py   # AST/symbol extraction
-│   └── chunking.py        # Semantic chunking
-├── watcher/
-│   └── watcher.py         # Git-based file watching
-└── mcp_server/
-    └── server.py          # MCP server
 ```
 
 ## License
