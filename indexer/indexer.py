@@ -15,6 +15,7 @@ from indexer.chunking import ChunkGenerator
 from indexer.watcher import FileWatcher
 from indexer.file_processor import FileProcessor
 from indexer.fallback_analysis import infer_call_graph, infer_dependencies, infer_references
+from indexer.reference_linker import rebuild_repo_references
 from storage.search import SearchEngine
 from storage.embedding_processor import EmbeddingProcessor
 
@@ -167,6 +168,7 @@ class CodeIndexer:
             thread.start()
         for thread in file_threads:
             thread.join()
+        rebuild_repo_references(self.db, repo_id)
 
         self.db.update_index_job_status(job_id, "running_semantic")
         for _ in embedding_threads:
@@ -228,6 +230,7 @@ class CodeIndexer:
 
         job_id = self.db.create_index_job(repo_id, status="running_structural")
         file_stats, embedding_tasks = self._index_file(repo_id, job_id, file_path)
+        rebuild_repo_references(self.db, repo_id)
         vector_queue: Queue = Queue()
         for batch in self._chunk_embedding_batches(
             embedding_tasks, max(1, self.config.embedding_batch_size)

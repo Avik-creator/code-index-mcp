@@ -288,6 +288,17 @@ class TestCodeIndexer:
 
         assert any(item["name"] == "caller" for item in refs["to"])
 
+    def test_index_repo_persists_ast_call_references(
+        self, indexer, sample_repo_with_imports
+    ):
+        """AST extraction should persist call references when parser captures them."""
+        indexer.index_repo(sample_repo_with_imports)
+        repo_id = indexer._generate_repo_id(sample_repo_with_imports)
+        add_symbol = indexer.find_symbol("add", repo_id=repo_id)[0]
+        refs_to_add = indexer.db.get_references_to(add_symbol["id"])
+
+        assert any(item["name"] == "caller" for item in refs_to_add)
+
     def test_get_call_graph_falls_back_to_inferred_references(
         self, indexer, sample_repo_with_imports
     ):

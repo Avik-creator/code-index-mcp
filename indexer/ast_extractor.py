@@ -74,8 +74,10 @@ class ASTExtractor:
         symbols: list[ExtractedSymbol] = []
         refs: list[SymbolReference] = []
         seen_symbols: set[tuple[str, str, int, int]] = set()
-        seen_refs: set[tuple[str, str]] = set()
+        seen_refs: set[tuple[str, str, str, int, int]] = set()
 
+        # Collect definitions first so reference capture can resolve caller symbol.
+        definition_ranges: list[tuple[str, int, int, int, int]] = []
         for _, captures in cursor.matches(tree.root_node):
             name_node = self._first_capture(captures, "name")
             if name_node is None:
@@ -99,12 +101,19 @@ class ASTExtractor:
                 if key not in seen_symbols:
                     seen_symbols.add(key)
                     full_content = self._node_text(symbol_node, content)
+                    start_row = symbol_node.start_point.row
+                    end_row = symbol_node.end_point.row
+                    start_col = symbol_node.start_point.column
+                    end_col = symbol_node.end_point.column
+                    definition_ranges.append(
+                        (name, start_row, end_row, start_col, end_col)
+                    )
                     symbols.append(
                         ExtractedSymbol(
                             name=name,
                             symbol_type=symbol_type,
-                            start_line=symbol_node.start_point.row + 1,
-                            end_line=symbol_node.end_point.row + 1,
+                            start_line=start_row + 1,
+                            end_line=end_row + 1,
                             signature=full_content.splitlines()[0][:200]
                             if full_content
                             else "",
@@ -113,22 +122,71 @@ class ASTExtractor:
                         )
                     )
 
+        for _, captures in cursor.matches(tree.root_node):
+            name_node = self._first_capture(captures, "name")
+            if name_node is None:
+                continue
+            to_name = self._node_text(name_node, content).strip().strip("\"'")
+            if not to_name:
+                continue
+
             reference_capture = self._find_capture(captures, "reference.")
             if reference_capture:
-                capture_name, _ = reference_capture
+                capture_name, nodes = reference_capture
+                ref_node = nodes[0]
                 ref_type = capture_name.split(".", 1)[1]
-                ref_key = (name, ref_type)
+                from_name = self._find_enclosing_symbol_name(ref_node, definition_ranges)
+                if not from_name:
+                    continue
+                ref_key = (
+                    from_name,
+                    to_name,
+                    ref_type,
+                    ref_node.start_point.row,
+                    ref_node.start_point.column,
+                )
                 if ref_key not in seen_refs:
                     seen_refs.add(ref_key)
                     refs.append(
                         SymbolReference(
-                            from_name="",
-                            to_name=name,
+                            from_name=from_name,
+                            to_name=to_name,
                             reference_type=ref_type,
                         )
                     )
 
         return symbols, refs
+
+    @staticmethod
+    def _find_enclosing_symbol_name(
+        ref_node, definition_ranges: list[tuple[str, int, int, int, int]]
+    ) -> str:
+        """Find the innermost enclosing symbol name for a reference node."""
+        ref_row = ref_node.start_point.row
+        ref_col = ref_node.start_point.column
+        candidate: tuple[str, int, int, int, int] | None = None
+
+        for item in definition_ranges:
+            name, start_row, end_row, start_col, end_col = item
+            starts_before = (ref_row > start_row) or (
+                ref_row == start_row and ref_col >= start_col
+            )
+            ends_after = (ref_row < end_row) or (
+                ref_row == end_row and ref_col <= end_col
+            )
+            if not (starts_before and ends_after):
+                continue
+            if candidate is None:
+                candidate = item
+                continue
+
+            _, c_start_row, c_end_row, c_start_col, c_end_col = candidate
+            candidate_span = (c_end_row - c_start_row, c_end_col - c_start_col)
+            current_span = (end_row - start_row, end_col - start_col)
+            if current_span < candidate_span:
+                candidate = item
+
+        return candidate[0] if candidate else ""
 
     def available_languages(self) -> dict[str, bool]:
         """Return availability for registered languages."""

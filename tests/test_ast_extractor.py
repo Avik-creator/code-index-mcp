@@ -72,6 +72,7 @@ def hello_world():
 
         assert any(s.name == "hello_world" and s.symbol_type == "function" for s in symbols)
         assert any(r.to_name == "print" and r.reference_type == "call" for r in refs)
+        assert any(r.from_name == "hello_world" and r.to_name == "print" for r in refs)
 
     def test_extract_python_class(self):
         extractor = ASTExtractor()
