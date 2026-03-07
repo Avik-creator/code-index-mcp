@@ -1,6 +1,6 @@
 [project]
 name = "code-indexer"
-version = "0.1.0"
+version = "0.1.2"
 description = "World-class code indexing MCP server with AST + semantic pipelines"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -39,12 +39,15 @@ dev = [
 ]
 
 [project.scripts]
-code-indexer = "main:main"
-code-index-mcp = "main:main"
+code-indexer = "mcp_server.server:main"
+code-index-mcp = "mcp_server.server:main"
 
 [build-system]
 requires = ["setuptools>=65.0"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["config", "main"]
 
 [tool.setuptools.packages.find]
 where = ["."]

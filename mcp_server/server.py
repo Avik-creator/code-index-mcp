@@ -301,3 +301,8 @@ def configure_file_watcher(
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")
+
+
+def main() -> None:
+    """Console-script entrypoint."""
+    mcp.run(transport="stdio")
