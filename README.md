@@ -5,7 +5,6 @@ MCP server for indexing and searching code with two pipelines:
 - Semantic pipeline: chunks -> embeddings -> vector search
 
 ## Architecture
-
 ```
 Git Repository
   -> File Discovery + Filters
@@ -14,9 +13,7 @@ Git Repository
   -> Query Engine
   -> MCP Server
 ```
-
 ## Key Behavior
-
 - Hybrid search:
   - semantic search first
   - fallback to CLI text search (`rg` -> `ug` -> `grep`)
@@ -28,17 +25,13 @@ Git Repository
 - Default ignore rules skip generated/vendor/build/cache artifacts (`node_modules`, `.git`, `.next`, lockfiles, etc.)
 
 ## Installation
-
 ```bash
 pip install -e .
 ```
-
 ## MCP Config (Recommended)
-
 Use the command name `code-index-mcp`.
 
 Published/installed package:
-
 ```json
 {
   "mcpServers": {
@@ -49,9 +42,7 @@ Published/installed package:
   }
 }
 ```
-
 Local repo (without publishing):
-
 ```json
 {
   "mcpServers": {
@@ -62,9 +53,7 @@ Local repo (without publishing):
   }
 }
 ```
-
 ## Available Tools
-
 - `index_repository(path, name?)`
 - `search_code(query, repo_id?, top_k?)`
 - `find_symbol(name, repo_id?)`
@@ -78,19 +67,45 @@ Local repo (without publishing):
 - `configure_file_watcher(enabled?, debounce_ms?)`
 
 ## Usage Notes
-
 - For `repo_id`, you can pass:
   - actual hash ID (for example `3c434d2a8c50801a`)
   - repository name (for example `mcp-memory-cloudflare`)
 - For text-heavy queries where semantic search misses, `search_code` now returns grep-style fallback matches.
 
 ## Development
-
 ```bash
 pip install -e ".[dev]"
 pytest
 ```
-
+## Testing
+### Installing Test Dependencies
+To install the required test dependencies, run the following command:
+```bash
+pip install -e ".[dev]"
+```
+### Running the Full Test Suite
+To run the full test suite, use the following command:
+```bash
+pytest
+```
+### Running a Single Test File
+To run a single test file, use the following command:
+```bash
+pytest path/to/test_file.py
+```
+### Checking Test Coverage
+To check the test coverage, use the following command:
+```bash
+pytest --cov
+```
+### Test Directory Structure
+The test directory structure is as follows:
+```
+tests/
+|-- test_file1.py
+|-- test_file2.py
+|-- ...
+|-- conftest.py
+```
 ## License
-
 MIT
