@@ -91,6 +91,22 @@ pip install -e ".[dev]"
 pytest
 ```
 
+## Troubleshooting
+
+### Common Issues
+
+1. **Configuration Errors**: Make sure to validate your configuration values. Check the `config.py` file for any invalid or missing values.
+2. **Database Connection Issues**: Ensure that the database path is correct and the database file exists. Check the `db_path` value in the `config.py` file.
+3. **Vector Store Issues**: Verify that the vector store path is correct and the directory exists. Check the `vector_store_path` value in the `config.py` file.
+4. **Indexing Errors**: Check the indexing logs for any errors. You can find the indexing logs in the `logs` directory.
+5. **Search Query Errors**: Ensure that the search query is valid and properly formatted. Check the `search_code` function in the `mcp_server/services/search.py` file.
+
+### Debugging
+
+1. **Enable Debug Mode**: Set the `DEBUG` environment variable to `True` to enable debug mode.
+2. **Check Logs**: Check the logs for any errors or warnings. You can find the logs in the `logs` directory.
+3. **Use a Debugger**: Use a debugger like `pdb` to step through the code and identify any issues.
+
 ## License
 
 MIT

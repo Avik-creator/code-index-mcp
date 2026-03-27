@@ -1,9 +1,10 @@
+```python
 """Configuration for the code indexer."""
 
 import os
 from pathlib import Path
 from dataclasses import dataclass
-
+from typing import List, Optional
 
 @dataclass
 class Config:
@@ -11,17 +12,17 @@ class Config:
 
     # Project paths
     project_root: Path = Path(__file__).parent
-    data_dir: Path | None = None
+    data_dir: Optional[Path] = None
 
     # Database
-    db_path: Path | None = None
+    db_path: Optional[Path] = None
 
     # Vector store
-    vector_store_path: Path | None = None
+    vector_store_path: Optional[Path] = None
 
     # Indexing
-    included_patterns: list[str] = None
-    excluded_patterns: list[str] = None
+    included_patterns: Optional[List[str]] = None
+    excluded_patterns: Optional[List[str]] = None
 
     # Embedding model
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
@@ -55,6 +56,53 @@ class Config:
         return Path.home() / ".code-indexer-mcp"
 
     def __post_init__(self):
+        if not isinstance(self.project_root, Path):
+            raise TypeError("project_root must be a Path")
+        if self.data_dir is not None and not isinstance(self.data_dir, Path):
+            raise TypeError("data_dir must be a Path or None")
+        if self.db_path is not None and not isinstance(self.db_path, Path):
+            raise TypeError("db_path must be a Path or None")
+        if self.vector_store_path is not None and not isinstance(self.vector_store_path, Path):
+            raise TypeError("vector_store_path must be a Path or None")
+        if self.included_patterns is not None and not isinstance(self.included_patterns, list):
+            raise TypeError("included_patterns must be a list or None")
+        if self.excluded_patterns is not None and not isinstance(self.excluded_patterns, list):
+            raise TypeError("excluded_patterns must be a list or None")
+        if not isinstance(self.embedding_model, str):
+            raise TypeError("embedding_model must be a string")
+        if not isinstance(self.embedding_normalize, bool):
+            raise TypeError("embedding_normalize must be a boolean")
+        if not isinstance(self.embedding_batch_size, int):
+            raise TypeError("embedding_batch_size must be an integer")
+        if not isinstance(self.embedding_workers, int):
+            raise TypeError("embedding_workers must be an integer")
+        if not isinstance(self.file_queue_size, int):
+            raise TypeError("file_queue_size must be an integer")
+        if not isinstance(self.embedding_queue_size, int):
+            raise TypeError("embedding_queue_size must be an integer")
+        if not isinstance(self.vector_write_batch_size, int):
+            raise TypeError("vector_write_batch_size must be an integer")
+        if not isinstance(self.chunk_size, int):
+            raise TypeError("chunk_size must be an integer")
+        if not isinstance(self.chunk_overlap, int):
+            raise TypeError("chunk_overlap must be an integer")
+        if not isinstance(self.indexing_workers, int):
+            raise TypeError("indexing_workers must be an integer")
+        if not isinstance(self.max_file_size_bytes, int):
+            raise TypeError("max_file_size_bytes must be an integer")
+        if not isinstance(self.skip_binary_files, bool):
+            raise TypeError("skip_binary_files must be a boolean")
+        if not isinstance(self.skip_generated_files, bool):
+            raise TypeError("skip_generated_files must be a boolean")
+        if not isinstance(self.mcp_server_host, str):
+            raise TypeError("mcp_server_host must be a string")
+        if not isinstance(self.mcp_server_port, int):
+            raise TypeError("mcp_server_port must be an integer")
+        if not isinstance(self.watch_enabled, bool):
+            raise TypeError("watch_enabled must be a boolean")
+        if not isinstance(self.watch_debounce_ms, int):
+            raise TypeError("watch_debounce_ms must be an integer")
+
         default_data_dir = self.data_dir is None
         default_db_path = self.db_path is None
         default_vector_path = self.vector_store_path is None
@@ -157,3 +205,4 @@ config = Config()
 def get_config() -> Config:
     """Get the global configuration."""
     return config
+```
