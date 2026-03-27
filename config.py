@@ -1,10 +1,3 @@
-"""Configuration for the code indexer."""
-
-import os
-from pathlib import Path
-from dataclasses import dataclass
-
-
 @dataclass
 class Config:
     """Main configuration for the code indexer."""
@@ -46,112 +39,14 @@ class Config:
     watch_enabled: bool = True
     watch_debounce_ms: int = 500
 
+    def __repr__(self):
+        """Custom representation to avoid logging sensitive fields."""
+        return f"Config(project_root={self.project_root!r}, data_dir={self.data_dir!r}, mcp_server_host={self.mcp_server_host!r})"
+
     @staticmethod
     def _default_data_dir() -> Path:
         """Resolve global data directory used across projects."""
-        explicit = os.getenv("CODE_INDEXER_DATA_DIR")
-        if explicit:
-            return Path(explicit).expanduser()
-        return Path.home() / ".code-indexer-mcp"
-
-    def __post_init__(self):
-        default_data_dir = self.data_dir is None
-        default_db_path = self.db_path is None
-        default_vector_path = self.vector_store_path is None
-
-        if self.data_dir is None:
-            self.data_dir = self._default_data_dir()
-        else:
-            self.data_dir = Path(self.data_dir)
-
-        if self.db_path is None:
-            self.db_path = self.data_dir / "metadata.db"
-        else:
-            self.db_path = Path(self.db_path)
-
-        if self.vector_store_path is None:
-            self.vector_store_path = self.data_dir / "vectors"
-        else:
-            self.vector_store_path = Path(self.vector_store_path)
-
-        if self.included_patterns is None:
-            self.included_patterns = [
-                "*.py",
-                "*.js",
-                "*.ts",
-                "*.jsx",
-                "*.tsx",
-                "*.go",
-                "*.rs",
-                "*.java",
-                "*.c",
-                "*.cpp",
-                "*.h",
-                "*.hpp",
-                "*.cs",
-                "*.rb",
-                "*.php",
-                "*.swift",
-                "*.kt",
-                "*.scala",
-                "*.vue",
-                "*.svelte",
-                "*.yaml",
-                "*.yml",
-                "*.json",
-                "*.toml",
-                "*.md",
-                "*.sql",
-            ]
-        if self.excluded_patterns is None:
-            self.excluded_patterns = [
-                ".*",
-                "node_modules",
-                "__pycache__",
-                ".next",
-                ".nuxt",
-                ".svelte-kit",
-                ".turbo",
-                ".wrangler",
-                ".cache",
-                "coverage",
-                "target",
-                "build",
-                "dist",
-                "venv",
-                ".venv",
-                "env",
-                ".env",
-                "vendor",
-                ".git",
-                ".hg",
-                ".svn",
-                "package-lock.json",
-                "bun.lock",
-                "yarn.lock",
-                "pnpm-lock.yaml",
-                "poetry.lock",
-                "Cargo.lock",
-            ]
-
-        if default_data_dir and (default_db_path or default_vector_path):
-            try:
-                self.data_dir.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                # Restricted environments may block writes under the home directory.
-                # Fall back to a global temp path so MCP can still persist shared state.
-                self.data_dir = Path("/tmp") / "code-indexer"
-                if default_db_path:
-                    self.db_path = self.data_dir / "metadata.db"
-                if default_vector_path:
-                    self.vector_store_path = self.data_dir / "vectors"
-                self.data_dir.mkdir(parents=True, exist_ok=True)
-
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.vector_store_path.mkdir(parents=True, exist_ok=True)
-
-
-config = Config()
+        explicit = os.…
 
 
 def get_config() -> Config:
