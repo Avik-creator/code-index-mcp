@@ -84,6 +84,30 @@ Local repo (without publishing):
   - repository name (for example `mcp-memory-cloudflare`)
 - For text-heavy queries where semantic search misses, `search_code` now returns grep-style fallback matches.
 
+## Troubleshooting
+
+### Common Issues
+
+1. **Configuration validation errors**
+   - Problem: Invalid or missing configuration values
+   - Solution: Ensure all paths exist and numeric values are positive. Check `included_patterns`/`excluded_patterns` are valid globs.
+
+2. **Indexing failures**
+   - Problem: Files not being indexed
+   - Solution: Verify `max_file_size_bytes` isn't too small and `skip_binary_files` isn't blocking valid files
+
+3. **Search returns no results**
+   - Problem: Semantic search misses relevant matches
+   - Solution: Try increasing `chunk_overlap` or adjusting `embedding_batch_size` for better context capture
+
+4. **Watcher not updating**
+   - Problem: File changes not detected
+   - Solution: Check `watch_debounce_ms` isn't too high and file system events are properly triggered
+
+5. **Dependency issues**
+   - Problem: Missing tree-sitter languages
+   - Solution: Ensure all required languages are pinned in `pyproject.toml` as per the registry design doc
+
 ## Development
 
 ```bash

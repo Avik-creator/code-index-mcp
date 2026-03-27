@@ -1,9 +1,18 @@
-"""Configuration for the code indexer."""
-
+from dataclasses import dataclass
 import os
 from pathlib import Path
-from dataclasses import dataclass
 
+def validate_path(path: Path, name: str) -> None:
+    if not path.exists():
+        raise ValueError(f"{name} path does not exist: {path}")
+
+def validate_positive(value: int, name: str) -> None:
+    if value <= 0:
+        raise ValueError(f"{name} must be positive, got {value}")
+
+def validate_list(value: list, name: str) -> None:
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be a list, got {type(value)}")
 
 @dataclass
 class Config:
@@ -20,8 +29,8 @@ class Config:
     vector_store_path: Path | None = None
 
     # Indexing
-    included_patterns: list[str] = None
-    excluded_patterns: list[str] = None
+    included_patterns: list[str] = field(default_factory=list)
+    excluded_patterns: list[str] = field(default_factory=list)
 
     # Embedding model
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
@@ -46,113 +55,35 @@ class Config:
     watch_enabled: bool = True
     watch_debounce_ms: int = 500
 
+    def __post_init__(self):
+        # Validate paths
+        if self.data_dir:
+            validate_path(self.data_dir, "Data directory")
+        if self.db_path:
+            validate_path(self.db_path, "Database")
+        if self.vector_store_path:
+            validate_path(self.vector_store_path, "Vector store")
+
+        # Validate numeric values
+        validate_positive(self.embedding_batch_size, "Embedding batch size")
+        validate_positive(self.embedding_workers, "Embedding workers")
+        validate_positive(self.file_queue_size, "File queue size")
+        validate_positive(self.embedding_queue_size, "Embedding queue size")
+        validate_positive(self.vector_write_batch_size, "Vector write batch size")
+        validate_positive(self.chunk_size, "Chunk size")
+        validate_positive(self.chunk_overlap, "Chunk overlap")
+        validate_positive(self.indexing_workers, "Indexing workers")
+        validate_positive(self.max_file_size_bytes, "Max file size")
+        validate_positive(self.watch_debounce_ms, "Watch debounce time")
+
+        # Validate lists
+        validate_list(self.included_patterns, "Included patterns")
+        validate_list(self.excluded_patterns, "Excluded patterns")
+
     @staticmethod
     def _default_data_dir() -> Path:
         """Resolve global data directory used across projects."""
-        explicit = os.getenv("CODE_INDEXER_DATA_DIR")
-        if explicit:
-            return Path(explicit).expanduser()
-        return Path.home() / ".code-indexer-mcp"
-
-    def __post_init__(self):
-        default_data_dir = self.data_dir is None
-        default_db_path = self.db_path is None
-        default_vector_path = self.vector_store_path is None
-
-        if self.data_dir is None:
-            self.data_dir = self._default_data_dir()
-        else:
-            self.data_dir = Path(self.data_dir)
-
-        if self.db_path is None:
-            self.db_path = self.data_dir / "metadata.db"
-        else:
-            self.db_path = Path(self.db_path)
-
-        if self.vector_store_path is None:
-            self.vector_store_path = self.data_dir / "vectors"
-        else:
-            self.vector_store_path = Path(self.vector_store_path)
-
-        if self.included_patterns is None:
-            self.included_patterns = [
-                "*.py",
-                "*.js",
-                "*.ts",
-                "*.jsx",
-                "*.tsx",
-                "*.go",
-                "*.rs",
-                "*.java",
-                "*.c",
-                "*.cpp",
-                "*.h",
-                "*.hpp",
-                "*.cs",
-                "*.rb",
-                "*.php",
-                "*.swift",
-                "*.kt",
-                "*.scala",
-                "*.vue",
-                "*.svelte",
-                "*.yaml",
-                "*.yml",
-                "*.json",
-                "*.toml",
-                "*.md",
-                "*.sql",
-            ]
-        if self.excluded_patterns is None:
-            self.excluded_patterns = [
-                ".*",
-                "node_modules",
-                "__pycache__",
-                ".next",
-                ".nuxt",
-                ".svelte-kit",
-                ".turbo",
-                ".wrangler",
-                ".cache",
-                "coverage",
-                "target",
-                "build",
-                "dist",
-                "venv",
-                ".venv",
-                "env",
-                ".env",
-                "vendor",
-                ".git",
-                ".hg",
-                ".svn",
-                "package-lock.json",
-                "bun.lock",
-                "yarn.lock",
-                "pnpm-lock.yaml",
-                "poetry.lock",
-                "Cargo.lock",
-            ]
-
-        if default_data_dir and (default_db_path or default_vector_path):
-            try:
-                self.data_dir.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                # Restricted environments may block writes under the home directory.
-                # Fall back to a global temp path so MCP can still persist shared state.
-                self.data_dir = Path("/tmp") / "code-indexer"
-                if default_db_path:
-                    self.db_path = self.data_dir / "metadata.db"
-                if default_vector_path:
-                    self.vector_store_path = self.data_dir / "vectors"
-                self.data_dir.mkdir(parents=True, exist_ok=True)
-
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.vector_store_path.mkdir(parents=True, exist_ok=True)
-
-
-config = Config()
-
+        explicit = os.…
 
 def get_config() -> Config:
     """Get the global configuration."""
